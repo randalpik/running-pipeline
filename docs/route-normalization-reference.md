@@ -114,21 +114,25 @@ intrinsic cost is computed the same way everywhere.
 
 ### The cost model — `src/shared/elevation_cost.py`
 
-Hill cost is a **fraction of pace**, priced from each run's validated hill
-segments — two independent channels, no refund ratio:
+Hill cost is a **fraction of pace** — two independent channels, no refund
+ratio:
 
 ```
-cost_fraction = c(g_up)·hill_gain_pm − b(g_dn)·hill_loss_pm
-c(g) = c0 + c1·g            climb cost per ft/mi of HILL vertical
-b(g) = b0 + b1·g            descent benefit per ft/mi (b1 < 0)
+cost_fraction = c(g_up)·E_gain_pm − b(g_dn)·E_loss_pm
+c(g) = c0 + c1·g            climb cost per ft/mi of EXCESS gross gain
+b(g) = b0 + b1·g            descent benefit per ft/mi of EXCESS gross loss (b1 < 0)
 cost_s_per_mi = cost_fraction · pace / (1 + cost_fraction)
 ```
 
-Inputs are pure course geometry: vertical inside hill segments (ft/mi) and the
-vertical-weighted mean grade of each direction's segments (the weighting under
-which a linear model is exact). Sub-threshold undulation is the flat baseline,
-priced at zero. Nothing about execution enters, so a correction cannot be moved
-by running differently.
+Inputs are pure course geometry. MAGNITUDE (`E_*`) is gross fused gain/loss in
+excess of the flat-ground floor — all real vertical, including sustained sub-2%
+grades that no hill segment captures. STEEPNESS (`g_*`) comes from the
+validated hill segments: their vert·grade mass spread over the excess (`g_eff`,
+detailed below). Vertical at or under the floor is the flat baseline, priced at
+zero. Nothing about execution enters, so a correction cannot be moved by
+running differently. (A hills-only magnitude was the intermediate form and was
+dropped on 2026-08-09: it flickered ±18% across reruns of one course and
+deleted sub-2% climbs — a 1% grade held for 10 miles is 500 real feet.)
 
 - **Why two channels, not a refund ratio.** The ratio form forces one
   parameter to carry two physically separate slopes; every unconstrained fit
@@ -207,7 +211,12 @@ window, because such a window pulls the line onto itself. History: from
 an unlogged 10 mi mountain outing on the same date) was stitched into the fit
 as one recovery day and moved c0 +16% / b0 −20%; 166 long-run and 16 race
 5K-conversions shifted by ≥1 s (most ~1 s, pre-watch education-hill runs up to
-4 s), the frontier by at most 1.4 s over 5K.
+4 s), the frontier by at most 1.4 s over 5K. The constants stay live — no pin,
+adoption deadband or per-build leverage report, by decision (Max, Nov 2026: the
+guards close the hole, and another log to watch is a cost). On the clean corpus
+no single day moves a priced rate by more than ~1% (climb) / ~3% (descent), and
+day-resampled standard errors are ~5% / ~10% at typical hill grades — read
+differences between builds against that.
 
 ### Hill segmentation — `src/coros/elevation.py`
 
@@ -356,10 +365,22 @@ evolve with each refit — read them from the fit, not this doc.)
 ### Data layer & the race DEM (see `watch-derived-cache-spec.md`)
 
 `scripts/backfill_elevation.py` writes `elevation_measured.csv` (per-day
-gain/loss, Minetti factor, + per race-row `dem_*` columns), `altitude_daily.csv`
+gain/loss, Minetti factor, + per race-row `dem_*` columns, + the `skip_reason`
+failure memo), `altitude_daily.csv`
 (daily min/max elevation), and `elevation_splits.csv` (per-mile). `src/coros/
 elevation.py` does the gridding/smoothing (10 m grid, 120 m window, matching
 the device's own `elevGain` within 1–3% on hilly runs).
+
+**The failure memo — a row is not a measurement (Aug 2026).** Days that
+legitimately produce nothing are remembered in `elevation_measured.csv`'s
+`skip_reason` column (`stage:reason`) so they are not retried every build. It
+lives inside this file, not a sidecar, because the GHA cache's path list is its
+identity. `dem:`/`fuse:` reasons annotate a row that still holds a barometric
+measurement; `day:` reasons (`watch-invalid`, `no-measure`, `slim`) are **stub
+rows with every metric NaN**. Any consumer that takes its day list from this
+file must filter on a real measurement (`elev_gain_ft` not null), never on the
+row's existence — the climb calibration did not, which is the Nov 2026 incident
+recorded under "Corpus guards" above.
 
 **DEM policy: 10 m lidar only (Aug 2026).** `ned10m` (the whole US including
 Hawaii) is the only DEM in the chain; anywhere it does not reach, the run keeps
