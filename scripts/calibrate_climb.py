@@ -38,6 +38,10 @@ Controls: day demeaning (FE), quintile drift dummies on window-centre position
 (>= 1 mile from the start, clear of the finish), recovery + long across
 paved/mixed/trail (terrain is day-constant -> absorbed by the FE).
 
+Corpus guards (Nov 2026): only days the backfill actually MEASURED (stub rows
+of the failure memo are not days), only its outdoor-run activities, and only
+windows inside the engine's input domain (DOMAIN_FT_PER_MI).
+
 Writes data/elevation_calibration.csv: one row —
   c0, c1, b0, b1, floor_g, floor_l, n_windows, n_days, k_natexp, n_natexp,
   source(fit|default)
@@ -55,6 +59,8 @@ import pandas as pd
 from src.shared.paths import DATA_DIR
 from src.coros import elevation as E
 from src.coros.build_current_log import strip_paused
+from src.coros.daily_envelopes import ELEV_SPORTS
+from src.shared.elevation_cost import GRADE_DOMAIN_PCT
 
 WINDOW_MI = 1.5
 STEP = 10.0
@@ -68,6 +74,13 @@ DEFAULT_B0 = 0.46e-3
 DEFAULT_B1 = -0.036e-3            # per % hill grade
 DEFAULT_FLOOR_G = 14.8            # ft per mile — flat-ground pedestal
 DEFAULT_FLOOR_L = 14.5
+
+# Input-domain guard: a window whose gain or loss averages steeper than the
+# engine's grade clamp over its whole 1.5 miles is outside what the model is
+# ever applied to, so it must not shape the fit either. The residual prune
+# cannot do this job — a high-leverage window pulls the line to itself and
+# its residual looks ordinary.
+DOMAIN_FT_PER_MI = GRADE_DOMAIN_PCT / 100.0 * 5280.0
 
 MIN_DAYS = 120
 NATEXP_BAND = (0.6e-3, 1.5e-3)
@@ -84,8 +97,18 @@ def _streams():
     easy-tier calibration corpus."""
     idx = pd.read_csv(DATA_DIR / 'watch_activities.csv',
                       dtype={'labelId': str, 'date': str})
+    # The backfill's activity set, not everything recorded that date: a day's
+    # stream is the outdoor runs the elevation row was measured on.
+    idx = idx[idx['sport_type'].astype(int).isin(ELEV_SPORTS)]
     meas = pd.read_csv(DATA_DIR / 'elevation_measured.csv',
                        dtype={'date': str})
+    # Watch validity is the backfill's decision, inherited EXPLICITLY: only
+    # days it actually measured. elevation_measured.csv also carries stub rows
+    # (the day-level failure memo — watch-invalid / no-measure days, metrics
+    # all NaN); a row's existence is not a validity signal. One such day
+    # (2023-07-27: a logged 5.8 mi run plus an unlogged 10 mi mountain outing)
+    # moved c0 +16% / b0 -20% for three months before it was caught.
+    meas = meas[meas['elev_gain_ft'].notna() & (meas['watch_miles'] > 0)]
     daily = pd.read_csv(DATA_DIR / 'daily.csv', parse_dates=['date'])
     daily['dk'] = daily['date'].dt.date.astype(str)
     meta = daily.drop_duplicates('dk').set_index('dk')
@@ -174,7 +197,10 @@ def _fit(streams, hills_by_date):
         idx = np.arange(lo, hi, STRIDE)
         j = idx + W
         pace = (T[j] - T[idx]) / WINDOW_MI
-        ok = (pace > 240) & (pace < 780)
+        gain = (P[j] - P[idx]) / WINDOW_MI
+        loss = (N[j] - N[idx]) / WINDOW_MI
+        ok = ((pace > 240) & (pace < 780)
+              & (gain <= DOMAIN_FT_PER_MI) & (loss <= DOMAIN_FT_PER_MI))
         if ok.sum() < 20:
             continue
         idx, j, pace = idx[ok], j[ok], pace[ok]

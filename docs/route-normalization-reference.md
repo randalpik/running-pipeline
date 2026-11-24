@@ -195,6 +195,20 @@ sit late in Max's runs and descents early, so under-absorbed drift lands on
 the two channels with opposite signs); 4σ MAD prune at window grain only;
 recovery + long, paved + mixed + trail.
 
+**Corpus guards (Nov 2026).** The fit takes only days the backfill actually
+*measured* — a row in `elevation_measured.csv` is not a validity signal, since
+the failure memo's stub rows (`skip_reason = day:watch-invalid`, metrics NaN)
+live there too — and only that day's outdoor-run activities (`ELEV_SPORTS`).
+Windows whose gain or loss exceeds the engine's input domain
+(`DOMAIN_FT_PER_MI` = the 12% grade clamp held for a whole window, 634 ft/mi)
+are dropped before fitting: the residual prune cannot catch a high-leverage
+window, because such a window pulls the line onto itself. History: from
+2026-08-29 to 2026-11-23 the stub row for 2023-07-27 (a logged 5.8 mi run plus
+an unlogged 10 mi mountain outing on the same date) was stitched into the fit
+as one recovery day and moved c0 +16% / b0 −20%; 166 long-run and 16 race
+5K-conversions shifted by ≥1 s (most ~1 s, pre-watch education-hill runs up to
+4 s), the frontier by at most 1.4 s over 5K.
+
 ### Hill segmentation — `src/coros/elevation.py`
 
 A hill is a contiguous same-sign stretch of the grade curve (Aug 2026 rebuild;
