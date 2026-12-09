@@ -1,0 +1,23 @@
+/* Race Paces: the right rail. The legend (the shared .rp-legend tree) sits
+   above the controls box; the legend gives way and scrolls when the two do
+   not fit, the controls never shrink. The controls box is narrower than the
+   legend (its width is set inline, CONTROLS_WIDTH) and keeps to the right. The rail's width is set inline from
+   RAIL_WIDTH in plot_long_efforts.py, which reserves the figure's right
+   margin for it and is sized so every legend row shows in full. */
+#le-rail {
+  position: fixed; top: 80px; right: 12px; bottom: 12px;
+  display: flex; flex-direction: column; gap: 10px;
+  z-index: 100;
+  pointer-events: none;      /* the empty part of the rail is not a target */
+}
+#le-rail > * { pointer-events: auto; }
+#le-legend {
+  flex: 0 1 auto; min-height: 60px;
+  scrollbar-width: thin;
+}
+#le-controls {
+  position: static;
+  flex: none;
+  align-self: flex-end;
+  max-height: none;
+}

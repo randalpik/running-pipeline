@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the data pipeline.
-# Default: refresh drive_snapshot from Drive, then build_dataset + parse_workouts.
+# Default: refresh drive_snapshot from Drive, sync the Coros watch cache, then
+# build_dataset + the watch-derived enrichment + parse_workouts.
 # Flags:
 #   --historical  / -h   Run a full historical re-freeze before everything else.
 #   --fit         / -f   Run the Bayesian CS fit at the end (slow, ~5-20 min).
@@ -29,7 +30,7 @@ for arg in "$@"; do
     --diagnostics|-d) diagnostics=1 ;;
     --verbose|-v)     verbose=1 ;;
     --help)
-      sed -n '2,14p' "$0"
+      sed -n '2,16p' "$0"
       exit 0
       ;;
     *)
@@ -80,6 +81,26 @@ if [[ $historical -eq 1 ]]; then
 fi
 
 quiet_step "drive_fetch (snapshot)"  python src/parsers/drive_fetch.py snapshot --year "$(date +%Y)"
+# Watch-cache sync (Coros): pull any new activities into
+# data/profiles/coros/details, which every watch-derived step below enriches
+# from. It lives HERE so the Max build is self-sufficient however it is
+# started — this script directly, build_profiles.py --only max, or CI. (It
+# used to be a separate pre-step that only CI ran, and a local build that
+# skipped it silently used a stale cache.) Incremental: one activity listing
+# when nothing is new. Never fatal: a Coros outage, or missing credentials
+# (COROS_EMAIL / COROS_PASSWORD, from the environment or .env), leaves the
+# existing cache in place and the build continues — with a warning, raised
+# as an annotation under GitHub Actions. RP_WATCH_SYNCED=1 (set by
+# build_profiles.py once it has synced this cache in the same invocation)
+# skips the repeat.
+watch_sync_warn() {
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then echo "::warning::$1"; else echo "WARNING: $1" >&2; fi
+}
+if [[ "${RP_WATCH_SYNCED:-0}" != "1" ]]; then
+  echo "==> coros sync (watch cache)"
+  python scripts/build_profiles.py --only coros --sync-only --strict \
+    || watch_sync_warn "watch-cache sync did not run (missing credentials or a Coros failure) — building from the existing cache"
+fi
 # Unified watch-derived per-day table (incremental, presence-based; parses only
 # new activities). Projects weather_measured.csv, which build_dataset joins.
 # Must precede build_dataset. Skipped when the cache is absent (graceful no-op).
@@ -159,6 +180,16 @@ if [[ -d data/profiles/coros/details && -f data/watch_activities.csv ]]; then
   quiet_step "daily_envelopes"       python -m src.coros.daily_envelopes
 fi
 quiet_step "parse_workouts"          python src/parsers/parse_workouts.py "${diag_flag[@]}"
+# Race Paces tab tables (long_effort_*.csv): pace along each long race, the
+# watch's distance pinned to the race's course line. After elevation +
+# calibrate_climb (it grade-adjusts with the engine's parameters). The course
+# lines are the reviewed ones tracked in courses/ (see courses/index.csv), so
+# this step downloads none. It may fetch the hourly temperature along a NEW
+# race once (Open-Meteo, announced; cached under the details cache like the
+# weather sidecars) — hence loud.
+if [[ -d data/profiles/coros/details && -f data/elevation_hills.csv ]]; then
+  loud_step "race_paces"             python -m src.coros.long_efforts
+fi
 
 echo
 echo "Pipeline complete."

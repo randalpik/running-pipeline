@@ -128,6 +128,26 @@ the same series as the temperature, over the same window.
   2,316 + Maddy's 150 activities once per environment (locally, then the first
   CI run).
 
+## Temperature along a race (Dec 2026, Race Paces)
+
+The sidecar is one number per run, at its first fix. A marathon lasts hours
+and can finish 40 km from its start: Nashville 2021 warmed from 0 to 12 °C,
+Boston 2025 peaked at 14.4 °C mid-course and was 11.3 °C at the coast. So the
+Race Paces plot's Temperature colouring reads a second, separate file per
+race, `details/wx_track/<labelId>.json` (`ensure_track` / `track_temp`): the
+hourly HRRR series at the runner's own position every `TRACK_STEP_S` (30 min)
+of the clock, each read at the time in question and blended between the two
+positions either side of it.
+
+- **Display only.** Nothing in `temp_c`, `watch_daily` or any model reads it.
+- Fetched only for the activities a caller names — `python -m
+  src.coros.long_efforts` (16 races, ~7 requests each, once) — never by
+  `ensure`, which is why it has its own folder (`ensure` lists `wx/*.json`).
+  Same cached details directory, so no new actions/cache path.
+- Same provisional / final rule as the sidecar. Outside HRRR's domain
+  (Berlin) the file records `src: none` and the plot falls back to the day's
+  one value.
+
 ## Gotchas
 
 - Open-Meteo **downscales temperature to the requested point's elevation**.

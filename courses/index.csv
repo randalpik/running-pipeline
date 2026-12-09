@@ -1,0 +1,10 @@
+event,years,file,total_m,built_from
+Berlin Marathon,2023,berlin-marathon-2023.csv,42193.4,2023-09-24
+Boston Marathon,,boston-marathon.csv,42193.7,pooled 2021-10-11..2026-04-20
+California International Marathon,2026,california-international-marathon-2026.csv,42194.4,2026-12-06
+Chicago Marathon,2025,chicago-marathon-2025.csv,42194.7,2025-10-12
+Nashville Marathon,2022,nashville-marathon-2022.csv,42193.1,2022-11-12
+Nashville Rock 'n' Roll Marathon,2021,nashville-rock-n-roll-marathon-2021.csv,42194.8,2021-11-20
+Seattle Marathon,2023,seattle-marathon-2023.csv,42193.7,2023-11-26
+Seattle Marathon,2024,seattle-marathon-2024.csv,42194.1,2024-12-01
+Seattle Marathon,2025,seattle-marathon-2025.csv,42193.8,2025-11-30

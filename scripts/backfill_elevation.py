@@ -641,7 +641,16 @@ def main():
                 print(f'[elevation] fusion heal: {len(refuse)} pure-baro '
                       f'day(s) now have DEM point coverage — re-deriving '
                       f'their fused substrate')
-            stale |= refuse | fetch_retry
+            # Fusion-version heal: a row fused by an older fuse_altitude
+            # (E.FUSE_VERSION, stored in the ``fused`` column) is re-derived.
+            # Cache-served; fires once per engine change, on every machine.
+            old_fuse = {r.date for r in em.itertuples()
+                        if pd.notna(r.fused)
+                        and 0 < int(r.fused) < E.FUSE_VERSION} - stale
+            if old_fuse:
+                print(f'[elevation] fusion v{E.FUSE_VERSION}: re-deriving '
+                      f'{len(old_fuse)} day(s) fused by an older version')
+            stale |= refuse | fetch_retry | old_fuse
             done = set(em['date']) - stale
             meas_keep = [r for r in em.to_dict('records')
                          if r['date'] not in stale]
@@ -741,7 +750,8 @@ def main():
                           'minetti_factor': res['minetti_factor'],
                           'g_gain_pct': res['g_gain_pct'],
                           'g_loss_pct': res['g_loss_pct'],
-                          'fused': int(any(pr is not None for pr in profiles)),
+                          'fused': (E.FUSE_VERSION if any(
+                              pr is not None for pr in profiles) else 0),
                           'n_alt_pts': res['n_alt_pts']})
         for s in res['splits']:
             split_rows.append({'date': d, **s})
@@ -758,7 +768,7 @@ def main():
     hills = pd.DataFrame(hill_keep + hill_rows, columns=HILL_COLS)
     meas, splits, hills, n_veto = apply_hill_veto(meas, splits, hills)
     print(f"[elevation] hill veto: {n_veto} one-off DEM-refuted hills vetoed "
-          f"of {len(hills)} ({int((meas['fused'] == 1).sum())} fused days)")
+          f"of {len(hills)} ({int((meas['fused'] > 0).sum())} fused days)")
     if 'race' in types and len(meas):
         n_dem = augment_race_dem(meas, races, ids_by_date, args.sleep, cache,
                                  skips, verbose=args.dem_verbose)

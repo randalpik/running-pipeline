@@ -3,7 +3,8 @@
 
 For each profile in src/profiles.py:
   1. build its dataset into the profile's data dir
-       - source="drive": scripts/run_pipeline.sh (Drive -> build_dataset)
+       - source="drive": scripts/run_pipeline.sh (Drive -> build_dataset; the
+         script also syncs the Coros watch cache it enriches from)
        - source="coros": incremental Coros sync -> snapshot -> build_dataset
   2. render all plots into the profile's output dir (scripts/run_plots.sh)
   3. write the profile-aware shell (tab bar + profile switcher)
@@ -20,7 +21,8 @@ Flags:
   --fit             run the Bayesian CS fit (default off reuses cached outputs)
   --historical      freeze historical data before the Drive build
   --no-stage        don't copy into site/dist
-  --strict          fail the build if any plot fails (default: keep going)
+  --strict          fail the build if any plot fails (default: keep going);
+                    with --sync-only, exit non-zero if a profile is skipped
 
 RP_PRODUCTION=1 in the environment hides profiles flagged prod=False (the
 Coros test profile) from the build and the switcher.
@@ -47,6 +49,10 @@ from src.shared.paths import REPO_ROOT             # noqa: E402
 load_env_file()
 
 SITE_DIST = REPO_ROOT / "site" / "dist"
+
+# The profile whose detail cache the Max drive build enriches from
+# (run_pipeline.sh reads data/profiles/<this>/details and syncs it).
+WATCH_CACHE_PROFILE = "coros"
 
 
 class ProfileSkip(Exception):
@@ -95,8 +101,9 @@ def sync_coros_cache(profile, *, rebuild):
     The detail cache (``<data_dir>/details``) is the shared resource that both
     the watch profile's own build AND the Max drive build's enrichment read
     (run_pipeline.sh reads data/profiles/coros/details). ``--sync-only`` calls
-    just this — populating the cache without rendering the profile — so CI can
-    refresh Max's watch cache without building the hidden coros test profile."""
+    just this — populating the cache without rendering the profile — which is
+    how run_pipeline.sh refreshes Max's watch cache without building the
+    hidden coros test profile."""
     from src.coros.sync import sync_current_log
 
     cfg = profile.coros
@@ -321,10 +328,10 @@ def main(argv=None):
     p.add_argument("--only", help="comma-separated profile ids to build")
     p.add_argument("--sync-only", action="store_true",
                    help="for Coros profiles in --only, sync just the detail "
-                        "cache + current_log and exit (no dataset/plots). Used "
-                        "in CI to refresh Max's watch cache — which his Drive "
-                        "build enriches from — without rendering the test "
-                        "profile.")
+                        "cache + current_log and exit (no dataset/plots). "
+                        "run_pipeline.sh calls this to refresh Max's watch "
+                        "cache — which his Drive build enriches from — "
+                        "without rendering the test profile.")
     p.add_argument("--skip-data", action="store_true")
     p.add_argument("--rebuild-coros", action="store_true")
     p.add_argument("--fit", action="store_true",
@@ -353,18 +360,23 @@ def main(argv=None):
                 sync_coros_cache(profile, rebuild=args.rebuild_coros)
             except ProfileSkip as e:
                 print(f"[{profile.id}] SKIPPED: {e}")
+                if args.strict:
+                    raise SystemExit(1)
         return
 
-    # Sync every buildable Coros cache BEFORE any profile builds (mirrors CI's
-    # `--only coros --sync-only` pre-step): the Max drive build enriches from
-    # data/profiles/coros/details, which otherwise only refreshes AFTER his
-    # build (PROFILES order) — leaving local enrichment one sync behind. Soft-
-    # fails like CI: a Coros outage degrades to the stale cache, never aborts.
-    # build_coros_data's own sync then becomes a cheap incremental no-op.
+    # Sync every buildable Coros cache in the build list BEFORE any profile
+    # builds, so each profile's own sync in build_coros_data becomes a cheap
+    # incremental no-op. Soft-fails: a Coros outage degrades to the stale
+    # cache, never aborts. Max's watch cache (WATCH_CACHE_PROFILE) is synced
+    # by run_pipeline.sh itself whenever it is NOT in this list (--only max,
+    # CI's --only max,maddy); when it is, the sync here is flagged through
+    # RP_WATCH_SYNCED so the pipeline does not repeat it.
+    presynced = set()
     if not args.skip_data:
         for profile in profiles:
             if profile.source != "coros" or not _is_available(profile):
                 continue
+            presynced.add(profile.id)
             try:
                 sync_coros_cache(profile, rebuild=args.rebuild_coros)
             except ProfileSkip as e:
@@ -382,6 +394,8 @@ def main(argv=None):
         print(f"\n{'#' * 64}\n# Profile: {profile.id} ({profile.label}) "
               f"[{profile.source}]\n{'#' * 64}")
         env = _env_for(profile)
+        if WATCH_CACHE_PROFILE in presynced:
+            env["RP_WATCH_SYNCED"] = "1"
         try:
             if not args.skip_data:
                 if profile.source == "drive":

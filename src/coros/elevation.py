@@ -303,12 +303,89 @@ FUSE_EDGE_M = 300.0     # endpoint drift anchor: near an activity's ends the
                         # in. NOT a loop-closure assumption — a genuinely
                         # lower finish keeps its real net; only the
                         # instrument's endpoint drift goes.
+# Long structures (Dec 2026). The window above protects a structure by SIZE
+# alone, and a structure as long as the window defeats it: the Ship Canal
+# Bridge and its approaches put the barometer above bare-earth ground for
+# ~1.25 km (peak +155 ft), the median rose 57 ft mid-span, and the fused
+# profile got a dip and a bump where the deck is a smooth hump — the grade
+# engine then charged climbs that are not there and missed a 100 ft descent.
+# So a stretch where the barometer sits ABOVE the mapped ground by more than
+# FUSE_STRUCT_M beyond the local drift, for long enough to move the median, is
+# set aside from the drift estimate and the drift is carried across it from
+# the ground either side. Deliberately narrow:
+#   * ABOVE only — the documented DEM failure (lidar strips decks). Barometer
+#     BELOW ground is other things (GPS wander up a slope, a pressure blip)
+#     and setting those aside made one-off days disagree with every other
+#     visit of the same spot.
+#   * LONG only — short structures cannot move the median (its design), and
+#     leaving them in keeps that behaviour and its validation untouched. The
+#     hand-over is graded between MIN and FULL so a structure near the limit
+#     does not flip in and out between visits.
+# Battery across 2,060 fused activities: same-run revisit mismatch, loop net
+# and cross-day SD medians unchanged (3.0 / 5.9 / 2.5 ft); 19 activities move
+# by more than 1 ft of gain; cross-day SD on the recurrent Nashville
+# footbridge improves 7.5 -> 6.2 ft.
+FUSE_STRUCT_M = 9.0         # ~30 ft above the local drift
+FUSE_STRUCT_PAD_M = 100.0   # approaches either side of the flagged core
+FUSE_STRUCT_MIN_M = 400.0   # core shorter than this: left in the median
+FUSE_STRUCT_FULL_M = 800.0  # core this long: fully set aside
+FUSE_STRUCT_PASSES = 6
+FUSE_VERSION = 2            # written to elevation_measured.fused; a row fused
+                            # by an older version is re-derived by the backfill
+
+
+def _rolling_median(v, w):
+    return pd.Series(v).rolling(w, center=True,
+                                min_periods=max(5, w // 6)).median()
+
+
+def _structure_drift(diff, plain, w):
+    """(drift, set-aside mask): the rolling-median drift with long
+    above-ground structures set aside (see FUSE_STRUCT_M). ``plain`` is the
+    ordinary rolling median of ``diff``; returned unchanged when the activity
+    has no such structure."""
+    pad = int(round(FUSE_STRUCT_PAD_M / GRID_M))
+    med, struct = plain, np.zeros(len(diff), bool)
+    for _ in range(FUSE_STRUCT_PASSES):
+        out = np.convolve(((diff - med) > FUSE_STRUCT_M).astype(float),
+                          np.ones(2 * pad + 1), 'same') > 0
+        if out.all() or np.array_equal(out, struct):
+            break
+        new = (_rolling_median(np.where(out, np.nan, diff), w)
+               .interpolate(limit_direction='both').to_numpy().copy())
+        if np.isnan(new).any():
+            break
+        struct, med = out, new
+    if not struct.any():
+        return plain, struct
+    half = w // 2
+    edges = np.flatnonzero(np.diff(np.r_[0, struct.astype(int), 0]))
+    long_ = np.zeros(len(diff), bool)
+    alpha = np.zeros(len(diff))
+    for i, j in zip(edges[::2], edges[1::2]):
+        core = (j - i) * GRID_M - 2 * FUSE_STRUCT_PAD_M
+        if core < FUSE_STRUCT_MIN_M:
+            continue
+        long_[i:j] = True
+        a = float(np.clip((core - FUSE_STRUCT_MIN_M)
+                          / (FUSE_STRUCT_FULL_M - FUSE_STRUCT_MIN_M), 0, 1))
+        # ... over everything whose median window the structure reaches.
+        z0, z1 = max(i - half, 0), min(j + half, len(diff))
+        alpha[z0:z1] = np.maximum(alpha[z0:z1], a)
+    if not long_.any():
+        return plain, long_
+    masked = (_rolling_median(np.where(long_, np.nan, diff), w)
+              .interpolate(limit_direction='both').to_numpy().copy())
+    return plain + alpha * (masked - plain), long_
 
 
 def fuse_altitude(dist, alt, dem_dist, dem_alt, win_m=None):
     """Complementary filter: baro shape, DEM low-frequency trend.
 
         drift = rolling_median(baro - DEM, win_m);  fused = baro - drift
+
+    with long above-ground structures set aside from the median (see
+    FUSE_STRUCT_M) so a bridge as long as the window cannot move it.
 
     Baro is right at high frequency (structures, pitches; wrong slowly via
     ambient pressure) and DEM is right at low frequency (net trend, loop
@@ -344,15 +421,22 @@ def fuse_altitude(dist, alt, dem_dist, dem_alt, win_m=None):
         return orig_alt
     diff = baro[m] - np.interp(grid[m], dem_dist, dem_alt)
     w = max(5, int(round(win_m / GRID_M)))
-    med = (pd.Series(diff).rolling(w, center=True, min_periods=max(5, w // 6))
-           .median().bfill().ffill().to_numpy().copy())
+    med = _rolling_median(diff, w).bfill().ffill().to_numpy().copy()
+    med, struct = _structure_drift(diff, med, w)
+    med = med.copy()
     # Endpoint anchoring (see FUSE_EDGE_M): pin drift at each end to the local
-    # difference and ramp to the centred median half a window in.
+    # difference (structures set aside) and ramp to the centred median half a
+    # window in.
     half = w // 2
     if len(diff) > 2 * half + 10:
         k = max(5, int(round(FUSE_EDGE_M / GRID_M)))
-        a0 = float(np.median(diff[:k]))
-        a1 = float(np.median(diff[-k:]))
+
+        def anchor(seg, aside, fallback):
+            ok = seg[~aside]
+            return float(np.median(ok)) if len(ok) >= 5 else float(fallback)
+
+        a0 = anchor(diff[:k], struct[:k], med[0])
+        a1 = anchor(diff[-k:], struct[-k:], med[-1])
         med[:half] = np.linspace(a0, med[half], half, endpoint=False)
         med[-half:] = np.linspace(med[-half - 1], a1, half + 1)[1:]
     drift = np.empty_like(baro)

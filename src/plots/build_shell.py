@@ -27,6 +27,7 @@ TABS = [
     ("dashboard",              "Dashboard"),
     ("race_pace_all",          "Races"),
     ("race_pace_by_distance",  "Race Distances"),
+    ("race_paces",             "Race Paces"),
     ("cs_timeline",            "Fitness"),
     ("training_quality",       "Training"),
     ("workouts",               "Workouts"),

@@ -17,6 +17,8 @@ This module is the single definition of both; ``plot_qualitative_trends`` and
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 # Solar gradient control colors (RGB). The day's anchor MINUTES come from
@@ -41,6 +43,18 @@ SOLAR_NOON = (154, 208, 245)      # full daylight, sun >= +18deg (light blue)
 NO_DATA_GRAY = (85, 85, 85)
 
 
+# Recency gold (Dashboard PR times, Race Paces "Recency"): most recent =
+# brightest, oldest = darkest/muted, so the freshest reads loudest.
+RECENCY_GOLD_BRIGHT = (0xFF, 0xD7, 0x4A)   # bright gold — most recent
+RECENCY_GOLD_DARK = (0x8A, 0x66, 0x12)     # muted dark gold — oldest
+# Recency is log-warped before shading: dated items typically bunch up in the
+# recent few years with one or two old outliers, so a linear date scale leaves
+# the cluster nearly the same shade. The log curve fixes both endpoints (most-
+# and least-recent still hit the bright/dark extremes) but expands the recent
+# cluster across more of the gold range. Larger k = more spread near recent.
+RECENCY_LOG_K = 9.0
+
+
 # ---------- color utilities ----------
 
 def hex_to_rgb(h):
@@ -55,6 +69,57 @@ def rgb_to_hex(c):
 
 def lerp_rgb(c1, c2, t):
     return tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3))
+
+
+def recency_brightness(frac):
+    """Log-warp a linear recency fraction (1 = most recent) into a brightness in
+    [0,1] with the endpoints pinned. age = 1−frac; brightness =
+    1 − ln(1+k·age)/ln(1+k), so recent (small-age) items spread out while old
+    outliers compress toward the dark end."""
+    age = 1.0 - max(0.0, min(1.0, float(frac)))
+    return 1.0 - math.log1p(RECENCY_LOG_K * age) / math.log1p(RECENCY_LOG_K)
+
+
+def recency_gold(frac):
+    """Hex gold for a recency fraction in [0,1] (1 = most recent = brightest),
+    log-warped so clustered recent items stay visually distinct."""
+    b = recency_brightness(frac)
+    rgb = tuple(round(d + (br - d) * b)
+                for d, br in zip(RECENCY_GOLD_DARK, RECENCY_GOLD_BRIGHT))
+    return '#{:02x}{:02x}{:02x}'.format(*rgb)
+
+
+# Recency for MARKS (lines, legend boxes) instead of text: the same
+# log-warped brightness applied to any colour, with a much darker oldest end —
+# text has to stay legible at its darkest, a line only has to stay visible
+# (Max, Dec 2026). The oldest goes down to this OKLab lightness whatever the
+# hue, so the darkest mark is equally visible in every colour (the bright
+# gold lands at 0.45 of its own lightness; the Dashboard's dark gold keeps
+# about 0.6). A colour already darker than this is left as it is.
+RECENCY_MARK_MIN_L = 0.40
+
+
+def _srgb_to_linear(c):
+    c = c / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _linear_to_srgb(v):
+    v = 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
+    return int(round(255.0 * max(0.0, min(1.0, v))))
+
+
+def recency_shade(color, frac, min_l=RECENCY_MARK_MIN_L):
+    """``color`` (hex) darkened for age: itself at ``frac`` = 1 (most recent),
+    down to lightness ``min_l`` at 0, log-warped like ``recency_gold``. Hue
+    and saturation are kept — the light is scaled, evenly in perceptual
+    lightness (a lightness factor s is s cubed in linear light)."""
+    from src.plotting.location_palette import hex_to_oklab
+    light = float(hex_to_oklab(color)[0])
+    floor = min(1.0, min_l / light) if light > 0 else 1.0
+    s = floor + (1.0 - floor) * recency_brightness(frac)
+    return rgb_to_hex(tuple(_linear_to_srgb(_srgb_to_linear(c) * s ** 3)
+                            for c in hex_to_rgb(color)))
 
 
 def gradient_at(value, anchors):

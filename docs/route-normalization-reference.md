@@ -267,6 +267,41 @@ DEM-trust); loop |net| 9.8→4.1 ft. **This retires the old two-scale rule**
 climbs now land in totals too. No-DEM days (Canada, `track_ok` failures, thin
 cache) keep pure baro + spike guards.
 
+**Long structures are set aside from the drift (Dec 2026, `_structure_drift`).**
+The window protects a structure by size alone, so one as long as the window
+defeats it: the Ship Canal Bridge and its approaches hold the barometer above
+bare-earth ground for ~1.25 km (peak +155 ft), the median rose 57 ft mid-span,
+and the fused profile got a dip and a bump where the deck is a smooth hump —
+the engine charged climbs that are not there and missed a ~100 ft descent
+(Seattle 2023/2024, found on the Race Paces curve). A stretch where the
+barometer sits more than `FUSE_STRUCT_M` (9 m) **above** the mapped ground
+beyond the local drift is flagged (±100 m of approach), and where its core is
+long enough to move the median the drift is estimated without it and carried
+across from the ground either side. Two deliberate limits:
+
+- **Above only.** That is the documented DEM failure (lidar strips decks).
+  Barometer *below* ground is other things — GPS wander up a slope, a pressure
+  blip — and setting those aside made one-off days disagree with every other
+  visit of the same spot.
+- **Long only, graded.** A core under `FUSE_STRUCT_MIN_M` (400 m) stays in the
+  median exactly as before; the hand-over is linear up to `FUSE_STRUCT_FULL_M`
+  (800 m), so a structure near the limit (the Nashville footbridge, 410-550 m)
+  does not flip in and out between visits.
+
+Battery across 2,060 fused activities (old vs new): same-run revisit mismatch,
+loop |net| and cross-day SD medians unchanged (3.0 / 5.9 / 2.5 ft); 19
+activities move by more than 1 ft of gain, 9 by more than 5 (the two Seattle
+marathons most: gain 1310 → 1263 against a barometer 1248); cross-day SD on the
+recurrent Nashville footbridge improves 7.5 → 6.2 ft. Known mixed case: a
+single day with a long above-ground stretch that no other visit shows
+(2024-07-12, Redmond) reads less like its neighbours than before — whether the
+barometer or the GPS was off that day cannot be told from the data.
+
+`elevation.FUSE_VERSION` is written to `elevation_measured.fused`; the backfill
+re-derives any row fused by an older version (cache-served, ~90 s for the
+whole corpus), so a fusion change heals itself on every machine without
+`--full-regen`.
+
 ### The persistence-aware hill veto — backfill `apply_hill_veto`
 
 DEM **refutes, never confirms**. A hill is vetoed only when BOTH:

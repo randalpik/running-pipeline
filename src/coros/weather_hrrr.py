@@ -29,6 +29,16 @@ archive may still settle the most recent hours); ``ensure`` re-fetches them
 once after that window and marks them final. ``watch_daily`` re-derives a day
 whose sidecars were missing or provisional once they are final.
 
+ALONG A TRACK (``ensure_track`` / ``track_temp``; Dec 2026, the Race Paces
+plot). The sidecar above is one number per run, at its first fix. A marathon
+lasts hours and can end 40 km from where it began (Nashville 2021 warmed from
+0 to 12 °C; Boston runs from Hopkinton to the coast), so a race's temperature
+CURVE is a second, separate file, ``details/wx_track/<labelId>.json``: the
+hourly HRRR series at the runner's own position every ``TRACK_STEP_S`` of the
+clock, blended between consecutive positions by time. Fetched only for the
+activities a caller asks for, never by ``ensure``; nothing in the day-level
+weather (``temp_c`` and the models that read it) uses it.
+
     python -m src.coros.weather_hrrr                  # coros profile details
     python -m src.coros.weather_hrrr --details DIR [--limit N]
 """
@@ -54,6 +64,9 @@ MODEL = "gfs_hrrr"
 HOURLY = ("temperature_2m", "relative_humidity_2m", "wind_speed_10m")
 WX_DIRNAME = "wx"
 SIDECAR_VERSION = 1
+TRACK_DIRNAME = "wx_track"       # its own folder: ``ensure`` lists wx/*.json
+TRACK_VERSION = 1
+TRACK_STEP_S = 1800.0            # a marathoner covers ~2-3 HRRR cells in this
 FINAL_AFTER_S = 48 * 3600        # provisional until fetched this long after the run ends
 REQUEST_INTERVAL_S = 0.25        # per-worker politeness pause after each request
 WORKERS = 4                      # concurrent requests (~4/s; free tier allows 600/min)
@@ -186,6 +199,99 @@ def derive(rec, *, now=None):
             "rh_pct": round(float(vals["relative_humidity_2m"].mean()), 1),
             "wind_mph": round(float(vals["wind_speed_10m"].mean()), 2),
             "fetched_utc": now, "final": now - t1 >= FINAL_AFTER_S}
+
+
+# ---------- temperature along a track ----------
+def track_path(details_dir, label_id):
+    return Path(details_dir) / TRACK_DIRNAME / f"{label_id}.json"
+
+
+def load_track(details_dir, label_id):
+    """The activity's track file, or None if there is none (of this version)."""
+    p = track_path(details_dir, label_id)
+    if not p.exists():
+        return None
+    try:
+        tr = json.loads(p.read_text())
+    except (ValueError, OSError):
+        return None
+    return tr if tr.get("v") == TRACK_VERSION else None
+
+
+def derive_track(points, *, now=None):
+    """Track dict for ``points`` — [(epoch_s, lat, lon)] in clock order, the
+    runner's position every ``TRACK_STEP_S`` — or raise TransientError. One
+    request per point; each keeps the hours bracketing the whole window."""
+    now = time.time() if now is None else now
+    t0, t1 = float(points[0][0]), float(points[-1][0])
+    out = []
+    for t, lat, lon in points:
+        times, series, elev = _fetch_hourly(lat, lon, t0, t1)
+        time.sleep(REQUEST_INTERVAL_S)
+        if times is None:                   # permanent client error from the API
+            return {"v": TRACK_VERSION, "src": "none", "reason": f"api: {elev}",
+                    "t0": t0, "t1": t1, "final": True}
+        keep = (times >= t0 - 3600.0) & (times <= t1 + 3600.0)
+        temp = series["temperature_2m"][keep]
+        if not keep.any() or not np.isfinite(temp).all():
+            if now - t1 < FINAL_AFTER_S:
+                raise TransientError("hours not yet available")
+            return {"v": TRACK_VERSION, "src": "none",
+                    "reason": "no_hrrr_coverage", "t0": t0, "t1": t1,
+                    "final": True}
+        out.append({"t": float(t), "lat": round(float(lat), 4),
+                    "lon": round(float(lon), 4), "elev_m": elev,
+                    "hours": [float(x) for x in times[keep]],
+                    "temp_c": [round(float(x), 2) for x in temp]})
+    return {"v": TRACK_VERSION, "model": MODEL, "src": "hrrr", "t0": t0,
+            "t1": t1, "points": out, "fetched_utc": now,
+            "final": now - t1 >= FINAL_AFTER_S}
+
+
+def ensure_track(details_dir, label_id, points, *, now=None, fetch=True):
+    """The activity's track dict, fetched when there is none or a provisional
+    one has settled. None when there is nothing to return: no file and
+    ``fetch`` off, too few points, or a transient failure (retried next
+    build). A provisional file is returned as it stands if its re-fetch
+    fails."""
+    now = time.time() if now is None else now
+    tr = load_track(details_dir, label_id)
+    due = tr is None or (not is_final(tr)
+                         and now - float(tr.get("t1") or 0) >= FINAL_AFTER_S)
+    if not due or not fetch or len(points) < 2:
+        return tr
+    print(f"[weather_hrrr] fetching temperature along activity {label_id} "
+          f"({len(points)} positions, Open-Meteo HRRR)", flush=True)
+    try:
+        new = derive_track(points, now=now)
+    except TransientError as e:
+        print(f"[weather_hrrr] track {label_id}: {e} — retried next build")
+        return tr
+    p = track_path(details_dir, label_id)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(new))
+    tmp.replace(p)
+    return new
+
+
+def track_temp(track, epochs):
+    """Temperature (°C) at each of ``epochs`` (s) along a track: each
+    position's hourly series read at that time, blended linearly between the
+    two positions either side of it on the clock. None when the track carries
+    no series."""
+    if not track or track.get("src") != "hrrr" or not track.get("points"):
+        return None
+    epochs = np.asarray(epochs, float)
+    pts = track["points"]
+    at = np.array([np.interp(epochs, pt["hours"], pt["temp_c"]) for pt in pts])
+    if len(pts) == 1:
+        return at[0]
+    pos = np.interp(epochs, [pt["t"] for pt in pts], np.arange(len(pts)))
+    k = np.minimum(pos.astype(int), len(pts) - 2)
+    w = pos - k
+    cols = np.arange(len(epochs))
+    return (1.0 - w) * at[k, cols] + w * at[k + 1, cols]
 
 
 # ---------- incremental driver ----------

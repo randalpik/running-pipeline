@@ -372,6 +372,12 @@ html.rp-mobile-pending .plotly-graph-div { visibility: hidden; }
 .rp-select:hover {
   border-color: #93f;
 }
+/* A dropdown with its caption to the left (widgets.select(label=...)). */
+.rp-select-row {
+  display: flex; align-items: center; gap: 8px;
+}
+.rp-select-row > span { white-space: nowrap; color: #bbb; }
+.rp-select-row .rp-select { flex: 1; width: auto; min-width: 0; }
 .rp-select:focus {
   outline: none;
   border-color: #93f;
@@ -404,6 +410,98 @@ html.rp-mobile-pending .plotly-graph-div { visibility: hidden; }
   line-height: 1.4;
 }
 .rp-sidebar .rp-detail-row b { color: #ddd; }
+
+/* ----- Legend tree (.rp-legend) -----
+   The custom HTML legend used in place of Plotly's where rows group under a
+   title (Locations: cities under a state; Race Paces: races under a city).
+   Markup comes from widgets.legend_tree / legend_group / legend_item /
+   legend_singleton; each plot positions its own legend by id and binds the
+   clicks in its own JS (row = toggle its trace, title = toggle the group). */
+.rp-legend {
+  background: rgba(26,26,26,0.94);
+  border: 1px solid #3a3a3a; border-radius: 4px;
+  font-size: 13px; color: #ccc;
+  z-index: 100;
+  overflow-y: auto;
+  padding: 8px 0;
+}
+.rp-legend .legend-inner { padding: 0 12px; }
+.rp-legend .legend-group { margin-bottom: 8px; }
+.rp-legend .legend-block { margin-bottom: 4px; }
+.rp-legend .legend-title {
+  display: flex; align-items: baseline; gap: 6px;
+  font-weight: 600;
+  cursor: pointer; padding: 2px 0;
+  user-select: none;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+.rp-legend .legend-title:hover .legend-singleton-state,
+.rp-legend .legend-title:hover .legend-singleton-dot,
+.rp-legend .legend-title:hover .legend-life { color: #4aa3ff; }
+.rp-legend .legend-item {
+  display: flex; align-items: center; gap: 6px;
+  padding: 2px 0; cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+.rp-legend .legend-item.grouped { padding-left: 22px; }
+.rp-legend .legend-item:hover { color: #fff; }
+.rp-legend .chev {
+  display: inline-block; width: 13px; flex-shrink: 0;
+  text-align: center; font-size: 11px; color: #aaa;
+  line-height: 1; transition: transform 0.15s;
+}
+.rp-legend .chev.expandable { cursor: pointer; }
+.rp-legend .chev.expandable:hover { color: #fff; }
+.rp-legend .chev.expanded { transform: rotate(90deg); }
+.rp-legend .legend-box {
+  display: inline-block; width: 12px; height: 12px;
+  border-radius: 1px; flex-shrink: 0;
+}
+.rp-legend .legend-name { color: #ddd; }
+.rp-legend .legend-life {
+  color: #888; font-size: 11px; margin-left: 2px;
+}
+.rp-legend .legend-item.hidden .legend-box { opacity: 0.18; }
+.rp-legend .legend-item.hidden .legend-name {
+  color: #666; text-decoration: line-through;
+}
+.rp-legend .legend-singleton {
+  display: flex; align-items: center; gap: 6px;
+  padding: 2px 0; cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  line-height: 1.25;
+  margin-bottom: 4px;
+}
+.rp-legend .legend-singleton:hover { color: #fff; }
+.rp-legend .legend-singleton-prefix {
+  display: inline-flex; align-items: baseline; justify-content: flex-end;
+  gap: 4px;
+  min-width: 35px; flex-shrink: 0;
+}
+.rp-legend .legend-singleton-state {
+  color: #fff; font-size: 14px; font-weight: 600;
+}
+.rp-legend .legend-singleton-dot {
+  color: #888; font-size: 11px;
+}
+.rp-legend .legend-singleton.hidden .legend-box { opacity: 0.18; }
+.rp-legend .legend-singleton.hidden .legend-name {
+  color: #666; text-decoration: line-through;
+}
+.rp-legend .legend-subgroup { display: none; }
+.rp-legend .legend-subgroup.expanded { display: block; }
+.rp-legend .legend-subcity {
+  font-size: 12px; color: #889;
+  white-space: nowrap;
+  line-height: 1.25;
+  padding: 1px 0;
+}
+.rp-legend .legend-subcity.singleton { padding-left: 22px; }
+.rp-legend .legend-subcity.grouped   { padding-left: 44px; }
 
 /* ----- Top-right toggle bar (scope/mode pill group) -----
    Used outside a sidebar (e.g., world-map scope, geography year/month). */

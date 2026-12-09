@@ -18,6 +18,7 @@ This is a personal running-data pipeline: parsers and transformations turning da
 | `watch-derived-cache-spec.md` | the watch-derived cache |
 | `weather-source-reference.md` | watch-era temp/wind/humidity (HRRR run-window sidecars, Coros fallback) |
 | `shoes-reference.md` | shoe roles, physical pairs, spike/warm-up mileage, the current-shoe dashboard row, the Shoes tab |
+| `race-paces-reference.md` | the Race Paces tab: long-race pace tables, the tracked course lines in `courses/` (new lines need Max's approval), its legend/hover/tooltip |
 
 
 > **People — pronouns (non-negotiable):** **Maddy uses they/them.** Maddy is Max's partner and the second dashboard runner (the `maddy` profile).
@@ -192,9 +193,9 @@ src/plots/
 
 **Python ↔ JS handoff:** plots pass values to their sibling JS via `widgets.js_globals({KEY: value})`, which serializes as `window.__PLOT_<KEY>`. The `.js` file reads those globals at startup. Don't interpolate values into JS source — keep `.js` files static.
 
-**Shared CSS classes (`_scaffold/base.css`):** `.rp-sidebar`, `.rp-sidebar-title`, `.rp-sidebar-sub`, `.rp-sidebar-stats`, `.rp-sidebar-noteworthy`, `.rp-sidebar-divider`, `.rp-detail-row`, `.rp-toggle-bar`, `.rp-btn-row`, `.rp-btn`, `.rp-btn-pill`, `.rp-row`, `.rp-row-meta`, `.rp-select`, `.rp-gradient` (`-bar`, `-ticks`), `.rp-table` (`.num` for right-align). Active state is the `is-active` modifier. Use `widgets.*` helpers to compose these — don't hand-write the markup.
+**Shared CSS classes (`_scaffold/base.css`):** `.rp-sidebar`, `.rp-sidebar-title`, `.rp-sidebar-sub`, `.rp-sidebar-stats`, `.rp-sidebar-noteworthy`, `.rp-sidebar-divider`, `.rp-detail-row`, `.rp-toggle-bar`, `.rp-btn-row`, `.rp-btn`, `.rp-btn-pill`, `.rp-row`, `.rp-row-meta`, `.rp-select`, `.rp-gradient` (`-bar`, `-ticks`), `.rp-table` (`.num` for right-align), `.rp-legend` (the grouped HTML legend tree — `widgets.legend_*`; Locations, Race Paces). Active state is the `is-active` modifier. Use `widgets.*` helpers to compose these — don't hand-write the markup.
 
-**When to use plot-specific `.css` vs. extending `_scaffold/base.css`:** generalize into `base.css` if two or more plots would share the rule; keep co-located when the rules are inherently plot-specific (geography's nested legend tree, long-runs' gradient strip).
+**When to use plot-specific `.css` vs. extending `_scaffold/base.css`:** generalize into `base.css` if two or more plots would share the rule; keep co-located when the rules are inherently plot-specific (geography's multi-section tooltip, long-runs' gradient strip).
 
 **Plot-domain knobs:**
 - `pr_marker(base_size)` — white-ringed diamonds for PR markers (line=1.5px, ring=base+1 tight hug).

@@ -50,6 +50,7 @@ from src.shared.performance_frontier import (standard_demos,
 from src.plotting.formatters import (sec_to_mss, sec_to_mss_full,
                                      sec_to_mss_prec, time_decimals)
 from src.plotting.markers import PR_EXCLUDED_SURFACES
+from src.plotting.gradients import recency_gold
 from src.plotting.render import (_HEAD_META, _SHELL_MODE_RECEIVER_JS,
                                  _TAB_KEY_FORWARDER_JS)
 
@@ -157,33 +158,9 @@ def fmt_cri_offsets(t_med, lo_sec, hi_sec):
 
 
 # PR values are tinted gold, shaded by recency (most recent PR = brightest,
-# oldest = darkest/muted) so the freshest demonstrated capability reads loudest.
-_PR_GOLD_BRIGHT = (0xFF, 0xD7, 0x4A)   # bright gold — most recent
-_PR_GOLD_DARK   = (0x8A, 0x66, 0x12)   # muted dark gold — oldest
-# Recency is log-warped before shading: PRs typically bunch up in the recent
-# few years with one or two old outliers, so a linear date scale leaves the
-# cluster nearly the same shade. The log curve fixes both endpoints (most- and
-# least-recent PR still hit the bright/dark extremes) but expands the recent
-# cluster across more of the gold range. Larger k = more spread near recent.
-_PR_RECENCY_LOG_K = 9.0
-
-
-def _recency_brightness(frac):
-    """Log-warp a linear recency fraction (1 = most recent) into a brightness in
-    [0,1] with the endpoints pinned. age = 1−frac; brightness =
-    1 − ln(1+k·age)/ln(1+k), so recent (small-age) PRs spread out while old
-    outliers compress toward the dark end."""
-    age = 1.0 - max(0.0, min(1.0, float(frac)))
-    return 1.0 - math.log1p(_PR_RECENCY_LOG_K * age) / math.log1p(_PR_RECENCY_LOG_K)
-
-
-def _pr_gold(frac):
-    """Hex gold for a recency fraction in [0,1] (1 = most recent = brightest),
-    log-warped so clustered recent PRs stay visually distinct."""
-    b = _recency_brightness(frac)
-    rgb = tuple(round(d + (br - d) * b)
-                for d, br in zip(_PR_GOLD_DARK, _PR_GOLD_BRIGHT))
-    return '#{:02x}{:02x}{:02x}'.format(*rgb)
+# oldest = darkest/muted) so the freshest demonstrated capability reads
+# loudest. The shading lives in plotting.gradients (shared with Race Paces).
+_pr_gold = recency_gold
 
 
 def fmt_friendly_date(d):

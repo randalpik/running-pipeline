@@ -172,6 +172,52 @@ const FIXTURES: Fixture[] = [
       + "<div>5K equivalent: <b>15:43</b> <span class='tt-mute'>(5:04/mi)</span></div>"
       + "<div><span class='tt-mute'>Jan 14, 2022</span></div></div>",
   },
+  {
+    name: 'race paces — mile rows with walking',
+    html: '<div class="tt-date">California International Marathon</div>'
+      + '<div class="tt-mute">2026-12-06 · Sacramento, CA</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>Mile</span><b>22</b></div>'
+      + '<div class="tt-row"><span>Pace</span><b>14:36/mi</b></div>'
+      + '<div class="tt-row"><span>Flat-equivalent</span><b>14:31/mi</b></div>'
+      + '<div class="tt-row"><span>Gain / loss</span><b>+102 / −133 ft</b></div>'
+      + '<div class="tt-row"><span>Temperature</span><b>13.6 °C</b></div>'
+      + '<div class="tt-row"><span>Walking</span><b>11:45</b></div>'
+      + '</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>Distance</span><b>26.38 mi</b></div>'
+      + '<div class="tt-row"><span>Time</span><b>3:09:47</b></div>'
+      + '</div>',
+  },
+  {
+    name: 'race paces — continuous curve point inside a walk',
+    html: '<div class="tt-date">Nashville Rock \'n\' Roll Marathon</div>'
+      + '<div class="tt-mute">2021-11-20 · Nashville, TN</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>At mile</span><b>24.13</b></div>'
+      + '<div class="tt-row"><span>Pace</span><b>Walking</b></div>'
+      + '<div class="tt-row"><span>Temperature</span><b>11.9 °C</b></div>'
+      + '</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>Distance</span><b>26.22 mi</b></div>'
+      + '<div class="tt-row"><span>Time</span><b>2:48:48</b></div>'
+      + '</div>',
+  },
+  {
+    name: 'race paces — continuous curve point, running',
+    html: '<div class="tt-date">Nashville Rock \'n\' Roll Marathon</div>'
+      + '<div class="tt-mute">2021-11-20 · Nashville, TN</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>At mile</span><b>24.13</b></div>'
+      + '<div class="tt-row"><span>Pace</span><b>5:21/mi</b></div>'
+      + '<div class="tt-row"><span>Flat-equivalent</span><b>5:25/mi</b></div>'
+      + '<div class="tt-row"><span>Temperature</span><b>−0.4 °C</b></div>'
+      + '</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>Distance</span><b>26.22 mi</b></div>'
+      + '<div class="tt-row"><span>Time</span><b>2:48:48</b></div>'
+      + '</div>',
+  },
 ];
 
 test.beforeEach(async ({ page }) => {

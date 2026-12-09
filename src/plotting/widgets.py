@@ -173,6 +173,7 @@ def select(
     *,
     data_attr: str,
     selected: Optional[str] = None,
+    label: Optional[str] = None,
 ) -> str:
     """Dropdown (``<select class="rp-select">``).
 
@@ -182,18 +183,23 @@ def select(
     value.
 
     Used where a pill ``toggle_bar`` would be too wide — eight mutually
-    exclusive choices inside a narrow sidebar.
+    exclusive choices inside a narrow sidebar. ``label`` puts a caption to
+    the left of the dropdown on the same line (a box wide enough for both).
     """
     opts = []
-    for value, label in options:
+    for value, text in options:
         sel = ' selected' if value == selected else ''
-        opts.append(f'  <option value="{value}"{sel}>{label}</option>')
+        opts.append(f'  <option value="{value}"{sel}>{text}</option>')
     body = '\n'.join(opts)
-    return (
+    control = (
         f'<select id="{select_id}" class="rp-select" data-{data_attr}>\n'
         f'{body}\n'
         f'</select>'
     )
+    if label is None:
+        return control
+    return (f'<label class="rp-select-row"><span>{label}</span>\n'
+            f'{control}\n</label>')
 
 
 def _tick_marks(ticks: Sequence[tuple]) -> str:
@@ -235,6 +241,7 @@ def gradient_strip(
     stack_id: str | None = None,
     stack_html: str = '',
     stacked: bool = False,
+    hidden: bool = False,
 ) -> str:
     """Horizontal colour-gradient legend with labels along it.
 
@@ -247,16 +254,19 @@ def gradient_strip(
     The ids on the three parts let a plot's JS re-point all of them when
     the encoded variable changes. ``stack_id`` adds a container for a
     multi-ramp legend (``gradient_rows``) under the same title; ``stacked``
-    shows it instead of the single bar at load.
+    shows it instead of the single bar at load. ``hidden`` ships the whole
+    strip undisplayed, for a default encoding that has nothing to key
+    (a categorical one the plot's legend already names).
     """
     single = ' style="display:none"' if stacked else ''
     stack = ''
     if stack_id:
         hide = '' if stacked else ' style="display:none"'
         stack = f'  <div id="{stack_id}"{hide}>{stack_html}</div>\n'
+    gone = ' style="display:none"' if hidden else ''
     bar_style = f'background: {gradient}' + ('; display:none' if stacked else '')
     return (
-        f'<div id="{strip_id}" class="rp-gradient">\n'
+        f'<div id="{strip_id}" class="rp-gradient"{gone}>\n'
         f'  <div class="rp-sidebar-title" id="{strip_id}-title"'
         f' style="font-size:11px; margin-bottom:5px">{title_text}</div>\n'
         f'  <div class="rp-gradient-bar" id="{strip_id}-bar"'
@@ -357,6 +367,76 @@ def stats_footer(lines: Sequence[str]) -> str:
         + '<br>\n'.join(lines)
         + '\n</div>'
     )
+
+
+# ---------- Legend tree (.rp-legend) ----------
+# The custom HTML legend of the Locations tab, shared: a bold group title
+# with indented children, one-line singletons, a colour box per row. Rows
+# carry ``data-trace-idx`` (the Plotly trace they show and hide); the plot's
+# own JS binds the clicks. Position and size are the plot's (its own CSS, on
+# the legend's id); everything else is ``.rp-legend`` in base.css.
+
+def _legend_lead(text: str) -> str:
+    return (f'<span class="legend-singleton-prefix">'
+            f'<b class="legend-singleton-state">{text}</b>'
+            f'<span class="legend-singleton-dot">·</span>'
+            f'</span>')
+
+
+def _legend_box(color: str) -> str:
+    return f'<span class="legend-box" style="background:{color}"></span>'
+
+
+def _attrs(attrs: str) -> str:
+    return f' {attrs}' if attrs else ''
+
+
+def legend_tree(legend_id: str, body: str) -> str:
+    """The legend panel around ``legend_group`` / ``legend_block`` /
+    ``legend_singleton`` rows."""
+    return (f'<div id="{legend_id}" class="rp-legend">'
+            f'<div class="legend-inner">{body}</div></div>')
+
+
+def legend_group(key: str, lead: str, meta: str, rows: str, *,
+                 attrs: str = '') -> str:
+    """A titled group: bold ``lead``, muted ``meta``, then its
+    ``legend_item(grouped=True)`` rows. The title toggles all of them."""
+    return (f'<div class="legend-group" data-group-key="{key}"{_attrs(attrs)}>'
+            f'<div class="legend-title">{_legend_lead(lead)}'
+            f'<span class="legend-life">{meta}</span></div>'
+            f'{rows}</div>')
+
+
+def legend_block(rows: str, *, attrs: str = '') -> str:
+    """Untitled rows (``legend_item`` without ``grouped``)."""
+    return f'<div class="legend-block"{_attrs(attrs)}>{rows}</div>'
+
+
+def legend_item(trace_idx: int, color: str, name: str, meta: str, *,
+                grouped: bool = False, chevron: Optional[bool] = False) -> str:
+    """One row: colour box, name, muted ``meta``. ``chevron`` True draws the
+    expand arrow, False an empty spacer of the same width (rows with and
+    without a sub-list stay aligned), None nothing."""
+    cls = 'legend-item' + (' grouped' if grouped else '')
+    chev = ('' if chevron is None
+            else '<span class="chev expandable">▶</span>' if chevron
+            else '<span class="chev"></span>')
+    return (f'<div class="{cls}" data-trace-idx="{trace_idx}">'
+            f'{chev}{_legend_box(color)}'
+            f'<span class="legend-name">{name}</span>'
+            f'<span class="legend-life">{meta}</span></div>')
+
+
+def legend_singleton(trace_idx: int, lead: str, color: str, name: str,
+                     meta: str, *, attrs: str = '') -> str:
+    """A group of one, compressed to a line: the group's bold ``lead``, then
+    the row itself."""
+    return (f'<div class="legend-singleton" data-trace-idx="{trace_idx}"'
+            f'{_attrs(attrs)}>'
+            f'{_legend_lead(lead)}{_legend_box(color)}'
+            f'<span class="legend-name">{name}</span>'
+            f'<span class="legend-life">{meta}</span></div>')
 
 
 def detail_row(label: str, value: str) -> str:

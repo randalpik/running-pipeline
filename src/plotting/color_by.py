@@ -76,6 +76,8 @@ RECENT_EFFORT_LABELS = {'marathon': 'Marathon', 'race_short': 'Short race',
                         'long': 'Long run'}
 
 DEFAULT_KEY = 'distance'
+# Temperature (°C): the Misc. Trends ramp verbatim — see ``_spec``.
+TEMP_ANCHORS = [(-10.0, '#0E7BAA'), (22.0, '#5A9E3D'), (40.0, '#C82020')]
 
 # Canonical order. Drives the dropdown AND hover.context_lines, so the two
 # always agree.
@@ -279,7 +281,7 @@ def _spec(df, daily, races, data_dir):
             # (and dimming the no-data gray toward the background) buys the
             # same legibility without a second temperature palette to keep in
             # sync.
-            anchors=[(-10.0, '#0E7BAA'), (22.0, '#5A9E3D'), (40.0, '#C82020')],
+            anchors=TEMP_ANCHORS,
             ticks=[(0.0, '−10'), (1.0, '40')]),
         'wind': dict(
             label='Wind', unit='mph', values=_num(df, 'wind_mph'),
@@ -366,11 +368,14 @@ SCAFFOLD_JS = str((__import__('pathlib').Path(__file__).resolve().parent
                    / '_scaffold' / 'color_by.js'))
 
 
-def color_by_ui(payload):
+def color_by_ui(payload, *, label=None):
     """Legend strip + dropdown, rendered for the payload's default variable.
 
     Goes at the TOP of the plot's sidebar. The strip's static HTML matches the
-    colours the figure ships with, so nothing has to run at load."""
+    colours the figure ships with, so nothing has to run at load. A variable
+    with ``hidden`` set shows no strip at all, only the dropdown (a categorical
+    encoding the plot's own legend already names). ``label`` captions the
+    dropdown on its left (``widgets.select``)."""
     from src.plotting import widgets
     d = payload['vars'][payload['default']]
     # The stack holds the multi-ramp legend (Recent effort); color_by.js swaps
@@ -380,12 +385,13 @@ def color_by_ui(payload):
         widgets.gradient_strip('cb-strip', title_text=d['title'],
                                gradient=d['gradient'], ticks=d['ticks'],
                                stack_id='cb-strip-stack', stack_html=stack,
-                               stacked=bool(d.get('strips')))
+                               stacked=bool(d.get('strips')),
+                               hidden=bool(d.get('hidden')))
         + '\n'
         + widgets.select(
             'cb-select',
             [(k, payload['vars'][k]['label']) for k in payload['order']],
-            data_attr='colorby', selected=payload['default'])
+            data_attr='colorby', selected=payload['default'], label=label)
     )
 
 

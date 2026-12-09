@@ -88,6 +88,8 @@
     var plot = getPlot();
     if (!plot || !plot.data || !window.Plotly) { setTimeout(apply, 100); return; }
 
+    // A variable with nothing to key (v.hidden) shows the dropdown alone.
+    strip.style.display = v.hidden ? 'none' : '';
     if (titleEl) titleEl.textContent = v.title;
     var stacked = !!(v.strips && stackEl);
     if (barEl) { barEl.style.background = v.gradient; barEl.style.display = stacked ? 'none' : ''; }

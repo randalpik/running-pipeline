@@ -1247,7 +1247,9 @@ simply the most recent session: a marathon 2 days back outranks a 10-mile long
 run yesterday. The legend swaps the single bar for three stacked strips, each
 with its own day scale (`widgets.gradient_rows`, the `cb-strip-stack`
 container, mirrored by `renderStack` in `_scaffold/color_by.js`); any variable
-that ships `strips` gets the stack. A profile whose fatigue terms are all held
+that ships `strips` gets the stack; one that ships `hidden` shows no strip at
+all, only the dropdown (Race Paces' Location: categorical, and the legend
+already names the cities). A profile whose fatigue terms are all held
 at 0 by the identification guard (maddy, Sept 2026) renders every run gray.
 Replaced a single red ramp on days since any race, gray at 14 d.
 

@@ -241,6 +241,36 @@ def build_categories(df):
 
 
 # ---------- aggregation ----------
+def load_daily(path=DEFAULT_DAILY):
+    """The daily frame every category and colour on this tab is derived from."""
+    df = pd.read_csv(path)
+    df['date'] = pd.to_datetime(df['date'])
+    # Daily.csv now includes pre-2016 stub rows synthesized from race
+    # additions (used by the world map). All other daily-driven plots —
+    # this one included — standardize on the 2016+ logging era.
+    df = clip_to_daily_floor(df)
+    # Drop rows with no resolved city_state (e.g. indoor runs in a watch-import
+    # profile) — the geography categories are keyed on city_state.
+    df = df.dropna(subset=['city_state']).copy()
+    # Source of truth: watch/route distance-corrected mileage (decrease-only;
+    # corr <= logged) drives every city/state total below. On-disk daily.csv
+    # 'miles' is untouched.
+    df['miles'] = effective_daily_miles(df)
+    # Display only: collapse foreign 'City, Country' -> 'City, CC' (this plot
+    # is a treemap, not geocoded, so the abbreviated form is safe to group on).
+    df['city_state'] = df['city_state'].map(country_abbrev)
+    return df
+
+
+def city_colors(path=DEFAULT_DAILY):
+    """{city_state: (label, colour)} exactly as this tab draws each city —
+    its own colour, or its '(other)' bucket's — for plots that colour by
+    location (Race Paces)."""
+    label_for, _ordered, label_color, *_rest = build_categories(load_daily(path))
+    return {cs: (lab, label_color.get(lab, GLOBAL_OTHER_COLOR))
+            for cs, lab in label_for.items()}
+
+
 def yearly_bins(df):
     yrs = sorted(df['date'].dt.year.unique())
     return [str(y) for y in range(yrs[0], yrs[-1] + 1)]
@@ -476,78 +506,59 @@ def build_legend_html(ordered_labels, label_color, label_total,
     affordance stays intact. (other) items (and the global Other) carry
     a chevron that expands a sub-list of contributing cities.
     """
-    parts = ['<div id="geo-legend"><div class="legend-inner">']
+    parts, rows, wrap = [], [], None    # wrap: the open wrapper's group key
+
+    def close():
+        nonlocal rows, wrap
+        if wrap is None:
+            return
+        inner = ''.join(rows)
+        if wrap == GLOBAL_OTHER_KEY or group_size[wrap] < 2:
+            parts.append(widgets.legend_block(inner))
+        else:
+            parts.append(widgets.legend_group(
+                wrap, wrap, f'{fmt_miles(group_total[wrap])} mi', inner))
+        rows, wrap = [], None
+
     last_group = None
-    open_wrapper = False
     for i, lab in enumerate(ordered_labels):
         g = group_for_label[lab]
         is_real_group     = (group_size[g] >= 2 and g != GLOBAL_OTHER_KEY)
         is_state_singleton = (not is_real_group and lab != GLOBAL_OTHER_LABEL)
 
         if g != last_group:
-            if open_wrapper:
-                parts.append('</div>')
-                open_wrapper = False
-            if is_real_group:
-                parts.append(f'<div class="legend-group" data-group-key="{g}">')
-                parts.append(
-                    f'<div class="legend-title">'
-                    f'<span class="legend-singleton-prefix">'
-                    f'<b class="legend-singleton-state">{g}</b>'
-                    f'<span class="legend-singleton-dot">·</span>'
-                    f'</span>'
-                    f'<span class="legend-life">'
-                    f'{fmt_miles(group_total[g])} mi</span></div>')
-                open_wrapper = True
-            elif is_state_singleton:
-                pass  # no wrapper; the singleton row stands alone
-            else:
-                parts.append('<div class="legend-block">')
-                open_wrapper = True
+            close()
+            if not is_state_singleton:
+                wrap = g
             last_group = g
 
         if is_state_singleton:
+            # No wrapper; the singleton row stands alone. The collapse rule
+            # guarantees no sub-list for state singletons.
             state, city = split_label_for_singleton(lab)
-            name = f"{city}, {state}" if city else state
-            parts.append(
-                f'<div class="legend-singleton" data-trace-idx="{i}">'
-                f'<span class="legend-singleton-prefix">'
-                f'<b class="legend-singleton-state">{state}</b>'
-                f'<span class="legend-singleton-dot">·</span>'
-                f'</span>'
-                f'<span class="legend-box" style="background:'
-                f'{label_color[lab]}"></span>'
-                f'<span class="legend-name">{name}</span>'
-                f'<span class="legend-life">  ·  '
-                f'{fmt_miles(label_total[lab])} mi</span></div>')
-            continue  # collapse rule guarantees no sub-list for state singletons
+            parts.append(widgets.legend_singleton(
+                i, state, label_color[lab],
+                f"{city}, {state}" if city else state,
+                f'  ·  {fmt_miles(label_total[lab])} mi'))
+            continue
 
         is_othery = lab in other_sublists  # has a sub-list to expand
-        cls = 'legend-item' + (' grouped' if is_real_group else '')
-        chev_html = ('<span class="chev expandable">▶</span>' if is_othery
-                     else '<span class="chev"></span>')
-        parts.append(
-            f'<div class="{cls}" data-trace-idx="{i}">'
-            f'{chev_html}'
-            f'<span class="legend-box" style="background:'
-            f'{label_color[lab]}"></span>'
-            f'<span class="legend-name">{lab}</span>'
-            f'<span class="legend-life">  ·  '
-            f'{fmt_miles(label_total[lab])} mi</span></div>')
+        rows.append(widgets.legend_item(
+            i, label_color[lab], lab,
+            f'  ·  {fmt_miles(label_total[lab])} mi',
+            grouped=is_real_group, chevron=is_othery))
 
         if is_othery:
             sub_cls_inner = ('legend-subcity'
                              + (' grouped' if is_real_group else ' singleton'))
-            parts.append('<div class="legend-subgroup">')
+            rows.append('<div class="legend-subgroup">')
             for city, miles in other_sublists[lab]:
-                parts.append(
+                rows.append(
                     f'<div class="{sub_cls_inner}">{city}: '
                     f'{fmt_miles(miles)} mi</div>')
-            parts.append('</div>')
-    if open_wrapper:
-        parts.append('</div>')
-    parts.append('</div></div>')
-    return ''.join(parts)
+            rows.append('</div>')
+    close()
+    return widgets.legend_tree('geo-legend', ''.join(parts))
 
 
 def build_tickvals_for_monthly(monthly_bin_list):
@@ -600,22 +611,7 @@ def main():
     PEAK_YEAR_THRESHOLD = args.threshold
     location_palette.set_threshold(args.threshold)
 
-    df = pd.read_csv(args.daily)
-    df['date'] = pd.to_datetime(df['date'])
-    # Daily.csv now includes pre-2016 stub rows synthesized from race
-    # additions (used by the world map). All other daily-driven plots —
-    # this one included — standardize on the 2016+ logging era.
-    df = clip_to_daily_floor(df)
-    # Drop rows with no resolved city_state (e.g. indoor runs in a watch-import
-    # profile) — the geography categories are keyed on city_state.
-    df = df.dropna(subset=['city_state']).copy()
-    # Source of truth: watch/route distance-corrected mileage (decrease-only;
-    # corr <= logged) drives every city/state total below. On-disk daily.csv
-    # 'miles' is untouched.
-    df['miles'] = effective_daily_miles(df)
-    # Display only: collapse foreign 'City, Country' -> 'City, CC' (this plot
-    # is a treemap, not geocoded, so the abbreviated form is safe to group on).
-    df['city_state'] = df['city_state'].map(country_abbrev)
+    df = load_daily(args.daily)
 
     (label_for, ordered_labels, label_color, label_total,
      group_for_label, group_total, group_size,
