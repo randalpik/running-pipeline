@@ -23,7 +23,19 @@ This is a personal running-data pipeline: parsers and transformations turning da
 
 > **People — pronouns (non-negotiable):** **Maddy uses they/them.** Maddy is Max's partner and the second dashboard runner (the `maddy` profile).
 >
-> The rule is a **bright line, not a substitution exercise**: emit **zero gendered third-person pronouns for Maddy** — never she/her or he/him — in prose, code comments, and commit messages, **including when discussing this rule itself**. Default to the name ("Maddy", "Maddy's") or they/them. In dense technical passages — where the lapse reliably happens, because attention is on the substance and the pronoun fires reflexively — prefer the proper noun and restructure sentences to avoid third-person pronouns for people entirely. Treat any pronoun token next to "Maddy" as a stop-and-check before emitting it. This is binary: a gendered pronoun for Maddy is a clean failure, full stop. (There is no longer a Stop-hook guard for this — it was removed as ineffective; correctness is on the generation, not a backstop.)
+> Refer to Maddy as "Maddy", "Maddy's", or they/them/their. **Never she/her/hers or he/him/his.** One is a clean failure, including when discussing this rule itself.
+>
+> **This covers every line you emit, not only the reply:**
+> - the reply to Max;
+> - **thinking updates and progress notes**: the short one-line summaries shown while working. These are the easiest to miss: a reply can say "Maddy's" while its one-line paraphrase slips;
+> - tool-call descriptions (the description on a shell command, an agent's short title);
+> - briefs and messages to subagents, and anything relayed from their reports;
+> - code comments, docstrings, docs, commit messages;
+> - memory files and conversation summaries.
+>
+> The lapse happens when attention is on the substance: a dense technical sentence, or a quick restatement of something already written correctly. A paraphrase is new text and gets the same check as the original. State the rule in any subagent brief that mentions Maddy.
+>
+> A `UserPromptSubmit` hook (`.claude/hooks/maddy_pronoun_reminder.sh`) restates this at the start of any turn where Maddy is in play. It is a reminder, not a guard: nothing checks the output, so correctness is on the generation.
 
 ## Working agreements
 

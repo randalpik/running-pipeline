@@ -1,17 +1,28 @@
-// Race Paces: view switch (mile splits / continuous curve), elevation
-// normalization, colour-by, nearest-line hover.
+// Race Paces: distance switch (marathon / half marathon / 10K), view switch
+// (mile splits / continuous curve), elevation normalization, colour-by,
+// nearest-line hover.
 //
 // window.__PLOT_LE = {
-//   events: [{ title, date, city, time, stated_mi,
+//   events: [{ title, date, cls, city, time, stated_mi,
 //              colors: {recency, location}, temp, mtemp[], ctemp[],
 //              mile[], raw[], flat[], gain[], loss[], walk[],
 //              cx[], craw[], cflat[], cwalk[] }],
-//   axis:   { mile, curve }            // each {range, tickvals, ticktext}
-//   xrange: { mile: [lo, hi], curve: [lo, hi] },
+//   classes: { <cls>: { label,
+//                       axis:   { mile, curve },  // {range, tickvals, ticktext}
+//                       xrange: { mile: [lo, hi], curve: [lo, hi] },
+//                       ticks:  [[0, text], [1, text]] } },  // recency strip
+//   klass:  the distance the page opens on,
 //   style:  { width, lift, halo },   // px: line; hovered line's extra width
 //                                    // and white outline either side
 //   color:  { default, temp: { t0, step, colors[], nodata } }
 // }
+// DISTANCE (#le-class, the shared top-right pill bar as on the Annual tab;
+// absent when there is one distance): each distance is its own plot. Every
+// race's traces are in the figure throughout; a race of another distance
+// simply draws nothing (empty x/y), so its shown/hidden state survives the
+// switch. The current distance decides the axes, which legend part shows
+// ([data-leclass]), the races the hover and "show only" consider, and the
+// recency strip's end dates.
 // Each race has two fixed traces, meta.idx mapping both to events[idx]: its
 // line (meta.role 'effort') and, for the curve view, its walks (role 'walks',
 // dotted). Lines only — no markers in either view. Paces are SECONDS per mile
@@ -63,8 +74,10 @@
   var normCb = document.querySelector('#le-controls input[data-lenorm]');
   var colorSel = document.querySelector('#le-controls select[data-colorby]');
   var viewBtns = document.querySelectorAll('#le-controls button[data-leview]');
+  var classBtns = document.querySelectorAll('#le-class .rp-btn-pill');
   var legend = document.getElementById('le-legend');
   var view = 'mile';
+  var klass = S.klass;      // the distance on screen
   var active = -1;          // event index of the outlined race
   var busy = false;         // inside our own restyles
 
@@ -81,7 +94,12 @@
     }
     return out;
   }
-  function efforts(g) { return traces(g, 'effort'); }
+  // The race lines of the distance on screen.
+  function efforts(g) {
+    return traces(g, 'effort').filter(function (t) {
+      return S.events[t[1]].cls === klass;
+    });
+  }
 
   function vis(g, ti) {
     var v = g.data[ti].visible;
@@ -198,7 +216,8 @@
     var old = traces(g, 'piece').map(function (t) { return t[0]; });
     if (old.length) Plotly.deleteTraces(g, old);
 
-    var ef = efforts(g), idx = [], up = { x: [], y: [], 'line.color': [] };
+    var ef = traces(g, 'effort'), idx = [];
+    var up = { x: [], y: [], 'line.color': [] };
     var wk = traces(g, 'walks'), walkOf = {}, widx = [];
     var wup = { x: [], y: [], 'line.color': [] };
     for (n = 0; n < wk.length; n++) walkOf[wk[n][1]] = wk[n][0];
@@ -206,25 +225,27 @@
     for (var k = 0; k < ef.length; k++) {
       var ti = ef[k][0], ei = ef[k][1], ev = S.events[ei];
       var d = shape(ev), color = raceColor(ev, mode);
+      // A race of another distance draws nothing. Along-the-line colour: the
+      // pieces draw the line, this trace nothing.
+      var here = ev.cls === klass, blank = along || !here;
       idx.push(ti);
-      // Along-the-line colour: the pieces draw the line, this trace nothing.
-      up.x.push(along ? [] : d.x);
-      up.y.push(along ? [] : d.y);
+      up.x.push(blank ? [] : d.x);
+      up.y.push(blank ? [] : d.y);
       up['line.color'].push(color);
       if (walkOf[ei] !== undefined) {
         widx.push(walkOf[ei]);
-        wup.x.push(along ? [] : d.wx);
-        wup.y.push(along ? [] : d.wy);
+        wup.x.push(blank ? [] : d.wx);
+        wup.y.push(blank ? [] : d.wy);
         wup['line.color'].push(color);
       }
-      if (along) extra = extra.concat(pieces(g, ti, ei, d));
+      if (along && here) extra = extra.concat(pieces(g, ti, ei, d));
     }
     Plotly.restyle(g, up, idx);
     if (widx.length) Plotly.restyle(g, wup, widx);
     if (extra.length) Plotly.addTraces(g, extra);
-    var ax = S.axis[view];
+    var ax = S.classes[klass].axis[view];
     Plotly.relayout(g, {
-      'xaxis.range': S.xrange[view].slice(),
+      'xaxis.range': S.classes[klass].xrange[view].slice(),
       'yaxis.range': ax.range.slice(),
       'yaxis.tickvals': ax.tickvals,
       'yaxis.ticktext': ax.ticktext
@@ -237,7 +258,7 @@
   // A race's walks and pieces are hidden and shown with its line (the legend
   // only knows the line).
   function syncVisible(g) {
-    var ef = efforts(g), want = {}, idx = [], val = [];
+    var ef = traces(g, 'effort'), want = {}, idx = [], val = [];
     for (var k = 0; k < ef.length; k++) want[ef[k][1]] = vis(g, ef[k][0]);
     var rest = traces(g, 'walks').concat(traces(g, 'piece'));
     for (var r = 0; r < rest.length; r++) {
@@ -262,8 +283,9 @@
       root.querySelectorAll('.legend-item, .legend-singleton'));
   }
 
-  // Bring the legend in line with the figure: the arrangement the colour
-  // mode calls for, each row's box in its race's colour, hidden races struck.
+  // Bring the legend in line with the figure: the distance on screen in the
+  // arrangement the colour mode calls for, each row's box in its race's
+  // colour, hidden races struck.
   function paintLegend(g) {
     if (!legend) return;
     var mode = colorMode();
@@ -271,7 +293,8 @@
     var parts = legend.querySelectorAll('[data-lelegend]');
     for (var p = 0; p < parts.length; p++) {
       parts[p].style.display =
-        parts[p].getAttribute('data-lelegend') === want ? '' : 'none';
+        parts[p].getAttribute('data-lelegend') === want &&
+        parts[p].getAttribute('data-leclass') === klass ? '' : 'none';
     }
     rows(legend).forEach(function (el) {
       var ti = rowTrace(el), tr = g.data[ti];
@@ -286,8 +309,8 @@
     if (idx.length) Plotly.restyle(g, { visible: on ? true : 'legendonly' }, idx);
   }
 
-  // Show only these races — or, when they already are the only ones
-  // showing, every race again.
+  // Show only these races of the distance on screen — or, when they already
+  // are the only ones showing, every one of its races again.
   function showOnly(g, idx) {
     var ef = efforts(g), all = [], val = [], alone = true, k, inSet;
     for (k = 0; k < ef.length; k++) {
@@ -495,6 +518,31 @@
     var g = gd();
     if (g && g.data) setActive(g, -1);
   };
+
+  // Another distance: its races, axes and legend (update), and the recency
+  // strip's end dates — handed to the shared strip handler, which redraws the
+  // strip on the dropdown's change event.
+  function setClass(next) {
+    if (next === klass || !S.classes[next]) return;
+    klass = next;
+    for (var b = 0; b < classBtns.length; b++) {
+      classBtns[b].classList.toggle(
+        'is-active', classBtns[b].getAttribute('data-value') === klass);
+    }
+    var g = gd();
+    if (g && g.data) setActive(g, -1);
+    var CB = window.__PLOT_COLOR_BY;
+    if (CB && CB.vars && CB.vars.recency) {
+      CB.vars.recency.ticks = S.classes[klass].ticks;
+    }
+    if (colorSel) colorSel.dispatchEvent(new Event('change'));
+    else update();
+  }
+  for (var c = 0; c < classBtns.length; c++) {
+    classBtns[c].addEventListener('click', function () {
+      setClass(this.getAttribute('data-value'));
+    });
+  }
 
   if (normCb) normCb.addEventListener('change', update);
   if (colorSel) colorSel.addEventListener('change', update);

@@ -91,9 +91,10 @@ quiet_step "make_annual_plot"        python src/plots/make_annual_plot.py
 quiet_step "plot_shoes"              python src/plots/plot_shoes.py
 quiet_step "make_recovery_plots"     python src/plots/make_recovery_plots.py "${diag_flag[@]}"
 quiet_step "make_race_plots"         python src/plots/make_race_plots.py
-# Race Paces tab. Reads the tables run_pipeline.sh's race_paces step writes
-# (src/coros/long_efforts.py); without them it writes nothing and removes a
-# stale page, which hides the tab (a profile without them).
+# Race Paces tab. Reads the tables the race_paces step writes for the profile
+# being built (src/coros/long_efforts.py — run_pipeline.sh, or
+# build_profiles.py for a watch profile); without them it writes nothing and
+# removes a stale page, which hides the tab (a profile without them).
 quiet_step "plot_long_efforts"       python src/plots/plot_long_efforts.py
 quiet_step "make_geography_plot"     python src/plots/make_geography_plot.py
 quiet_step "dashboard"               python src/plots/dashboard.py

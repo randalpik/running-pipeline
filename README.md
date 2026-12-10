@@ -73,7 +73,7 @@ What it needs:
 
 **Course lines (Race Paces tab) are in the repository, not in `data/`.** `courses/` holds the reviewed line of each race course, defined by race name and years in `courses/index.csv`, and under `courses/departures/` where a runner really left one (see `courses/README.md`); CI and a local build read the same files and download nothing for them. Adding a course is a separate hand-run job (`python -m src.coros.course_lines DATE`, then `adopt` once the line is approved) — see `docs/race-paces-reference.md`.
 
-**Network services touched:** Google Drive, the Coros Training Hub API, Open-Meteo (run-window weather; temperature along a new long race), OpenTopoData (DEM elevation), Nominatim (geocoding new cities). The hand-run course-line build (not part of any pipeline run) also uses RideWithGPS, OpenStreetMap (Overpass) and plotaroute.
+**Network services touched:** Google Drive, the Coros Training Hub API, Open-Meteo (run-window weather; temperature along a new Race Paces race), OpenTopoData (DEM elevation), Nominatim (geocoding new cities). The hand-run course-line build (not part of any pipeline run) also uses RideWithGPS, OpenStreetMap (Overpass) and plotaroute.
 
 ## Repo layout
 

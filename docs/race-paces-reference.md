@@ -1,11 +1,12 @@
 # Race Paces tab — reference
 
-Pace along each long race, all races superimposed on one mile axis, to see how
-and when pace fades. Tab "Race Paces", slug `race_paces`, after Race Distances.
-The general name is deliberate (Max, Dec 2026): the plan is to extend it to
-half marathons and shorter road races wherever a course can be found, which is
-also what will give a profile without marathons (maddy) the tab. Today it
-holds races of 18+ miles only.
+Pace along each race, a distance's races superimposed on one mile axis, to see
+how and when pace fades. Tab "Race Paces", slug `race_paces`, after Race
+Distances. The general name is deliberate (Max, Dec 2026): it holds marathons,
+half marathons and 10Ks — three separate plots under one switch (2026-12-09) —
+which is also what gives a profile without marathons (maddy) the tab. Each
+profile has its own tables and page; the course lines are shared (a line is
+filed by race, not by runner).
 
 The detail lives in the module docstrings; this page is the map and the list
 of settled decisions.
@@ -24,13 +25,79 @@ of settled decisions.
 courses/index.csv + courses/*.csv     TRACKED: the reviewed course lines
 courses/departures/<runner>/<date>.csv  TRACKED: where a runner left a course
 run_pipeline.sh: race_paces step      python -m src.coros.long_efforts
-                                      -> data/long_effort_{splits,curve,walks}.csv
-run_plots.sh: plot_long_efforts       -> output/race_paces.html
+  (watch profiles: build_profiles.py   -> <data dir>/long_effort_{splits,curve,walks}.csv
+   build_coros_data, same command)
+run_plots.sh: plot_long_efforts       -> <output dir>/race_paces.html
 ```
 
-- **Which races.** A `races.csv` race of 18+ miles whose watch activity has no
-  button pause, on a day with elevation data. A race with a course line is
-  admitted even when the watch's own GPS gate fails.
+**Per profile (2026-12-09).** The tables step reads whichever profile's data
+folder the build points it at (`RP_DATA_DIR`; `long_efforts._profile`) and
+takes that runner's races, watch cache and departures. A watch profile has no
+`watch_activities.csv` / `watch_daily.csv`: its activities are found from the
+detail files themselves (`course_lines._watch_days`) and the GPS gate's inputs
+are measured from the day's activities (`_measured_gate`, the same
+`long_runs.measure_day` the cache is written from). The page shows only the
+distances a profile has raced and opens on the first of them — Maddy's has
+Half marathon and 10K, no Marathon. A profile with no such race writes no
+tables, and the tab stays hidden.
+
+- **Which races.** A `races.csv` race in one of three classes
+  (`long_efforts.race_class`, column `race_class` in the splits table):
+  `marathon` — any race of 18+ miles (every one so far is a marathon) —
+  `half` and `10k` — the two distances `course_lines.SHORT_RACES_M` names,
+  within its 0.5%, road or track — with a watch activity that day, on a day
+  with elevation data (not asked of a track race). A race with a course line
+  is admitted even when the watch's own GPS gate fails; one without (Tom
+  King 2023, Honeywagon 2024, the time trials: fewer than two public
+  recordings) is drawn from the watch's distance scaled to the official one.
+  Every other rule (walks, smoothing, pace range, grade adjustment) is the
+  same for all three. As of 2026-12-09: 16 marathons, 9 half marathons,
+  8 10Ks (four of them on the track).
+- **Activity time; pauses are ignored** (Max, 2026-12-09: "Remove the
+  'unbroken stretch' rule entirely. Mid-race pauses should be ignored, and
+  this tracking should use activity time"). The whole activity is the race,
+  on the watch's timer: a button pause is taken out of the clock
+  (`_activity_clock`) and breaks nothing. Before this a race had to run
+  unbroken from the gun for 18 miles; North Shore Classic 2026 (one 1 s
+  press) was out for it. There is no minimum length any more: the activity
+  nearest the race's distance is the race.
+- **A time trial with any pause is out** (Max, 2026-12-09: "A time trial's
+  logged time is the watch's, so pauses do make it invalid. Anything labeled
+  time trial with any pause should not be on the graph"). Matched on the
+  event name (`TIME_TRIAL`, anywhere in it, any case). The 2023-11-02
+  marathon time trial (seven pauses, 27 minutes; its logged result is the
+  timer) is out by it; the 2024-03-30 one has no pause and stays.
+- **A watch started after the gun** (Max, 2026-12-09: "check the time at
+  which Maddy crosses the finish point, count back to the watch's start time
+  and place on the course, and fill in the missing start of the course with
+  the missing time"). `course_lines.pin` reads the clock at which the runner
+  reaches the line's finish point (the end of the recording, if it stops
+  before it); what the official result has beyond the watch's time to there
+  is how long before the first sample the gun went. Past `LATE_START_S`
+  (30 s) the gun is put there: it becomes the first sample at course
+  distance 0, the watch's first sample sits down the course, and the missing
+  start is covered in the missing time — one even grade-adjusted pace from
+  the gun to the first trusted fix, drawn and counted as bridged time like
+  any stretch the watch did not cover. The fixes are then matched to the
+  line a second time from that gun: the first match takes the first sample
+  for the gun and looks for the opening fixes only as far along as could
+  have been run since, so a watch that came on down the course has real
+  fixes left out until the search reaches them. Only on a course line, and
+  only Maddy's North Shore Classic 2026-05-31 so far: 108 s missing, the
+  watch came on about 280 m down the course, mile 1 reads 9:20 (it read 7:32
+  with those 340 m squeezed into 28 s). Checked 2026-12-09 against the
+  race's official split clock times (the watch came on 109 s after Maddy's
+  chip start; mile 1 from them is 9:21) and against the barometer, which
+  follows the terrain along the line and puts Maddy within about 20 m of
+  the pinned positions on the first hill, 450-700 m. Over the 28 other
+  races on a line the difference is 15 s at most — start and stop presses,
+  a line's last metres — which is why there is a floor.
+- **Track races** (surface `Track`; Max, 2026-12-09): the track is one
+  400 m loop and the race's own laps lock it (`_track_laps`) — distance =
+  400 m × laps run since the first fix, in Track mode or run mode alike;
+  flat, so no grade adjustment (flat-equivalent = pace) and no elevation
+  data needed. They sit in their distance's plot with the road races. The
+  measurements behind it are in the `long_efforts` docstring.
 - **Course lines come from the repository, never from a pipeline run** (Max,
   Dec 2026: "we obviously must use the lines we've built ourselves, since
   we've done custom work to some of them and I must approve any new lines").
@@ -39,7 +106,7 @@ run_plots.sh: plot_long_efforts       -> output/race_paces.html
   `2023`, or `2023-2024`). Boston is one course for all years (a pooled line,
   below); every other race is stored per year for now. Stored lines are
   pruned to the points needed to stay within 0.25 m of the built line (about
-  2,000 points instead of 21,000; 580 KB for the nine courses).
+  2,000 points instead of 21,000 for a marathon).
 - **One course, several years: pool, with Max's own tracks leading** (Max,
   Dec 2026: "pool all recordings when the same course spans multiple years,
   giving the most weight to my own… The error could easily be from people
@@ -165,11 +232,118 @@ run_plots.sh: plot_long_efforts       -> output/race_paces.html
   approved it, `python -m src.coros.course_lines adopt DATE [YEARS]` stores
   it (`adopt EVENT [YEARS]` for a pooled line). A build alone changes nothing
   the pipeline sees.
+- **Which races the build takes** (`_race_runners`): every race of 18 miles
+  or more, and every half marathon and 10K off the track, from either
+  runner's `races.csv` (Max's and each production profile's), with a watch
+  activity that day. A race two runners ran is one race. Lines are filed by
+  date, so two different races on one date stop the build with a message.
+  For the shorter races the search also tries the bare words for the
+  distance, and the minimum number of points a recording needs is in
+  proportion to the distance. The race activity of the day is the one whose
+  watch distance is nearest the race's (round a 10K the cool-down can be the
+  longest activity).
+- **Leaning on the mapped ways** (`LEAN_ON_ROADS`, named by Max: Soldier
+  Field 10). The recordings are not treated as their own witness, so a mapped
+  way up to `SNAP_OFF_M` from them can still be the course. It exists for
+  the tunnel under McCormick Place (mile 0.42-0.51), where every recording
+  bends 39 m off the road through it; nothing else on that course moves more
+  than 5 m. Not roads-only: the course has parts with no mapped way (the
+  stadium finish), which stay as recorded. `SNAP_OFF_M` itself is not the
+  lever (raising it changes nothing while the witness limit applies).
+- **A race's line is the middle of all its recordings, by a sweep**
+  (`_sweep`; Max, 2026-12-09: "We are building authoritative course maps
+  that are followed by both profiles. There is no reason why one profile or
+  the other should get more weight when it comes to the map, or why one
+  profile should be ignored" … "The build should not 'pick a watch', ever,
+  for anything" … "The line should just be perpendicular to the average
+  heading of all valid paths"). Every recording is one path: the public
+  race-day recordings and each dashboard runner's watch alike. No recording
+  is counted along, nothing is repeated, no clock is read; the same
+  recordings in any order give the same line to the last digit.
+  - It starts at the middle of where the paths start, steps 5 m in their
+    average heading, draws a line across (perpendicular to that heading) and
+    puts the next point at the middle of where the paths cross it. "Middle"
+    is the median.
+  - A path is counted only where it has fixes: not before its first, not
+    after its last, not across a hole (consecutive fixes more than 60 m
+    apart — a hole is never drawn across), and not where it crosses more
+    than 60 m from the middle.
+  - When the paths stop crossing the line ahead they have turned: the point
+    goes at the middle of how far each got, and the sweep takes their new
+    heading. A turnaround's tip is the middle of the recordings' tips.
+  - **Start and finish are the middle of where the recordings start and
+    stop** (those more than 150 m from it not counted), unless Max has
+    defined a finish. Close to them some watches are not yet on or already
+    off, so the line runs straight to the point across the circle that
+    holds the nearby watches' first (last) fixes — Boston's six own
+    watches sit in two groups 25 m apart across Boylston Street and stop
+    over 18 m.
+  - Two recordings at least; of two, the middle is half-way between them,
+    and nothing is outvoted until there are three.
+  - **Where the recordings form no consensus the street map decides** (Max,
+    2026-12-09: "There was supposed to be an agreement cutoff, where if
+    recordings don't form a consensus, it snaps to the streets" — of
+    tunnels and underpasses, where a first version of the sweep failed). A
+    consensus is a majority of the recordings running together, their
+    scatter within 15 m, for 100 m on end (`SWEEP_RUN_M`): two failing
+    watches that cross each other for 30 m under a roof are not one. Only
+    on a consensus is the line held tightly by the street snap, a hairpin
+    kept as the recordings drew it, or a snapped stretch handed back to
+    them (the hand-back needs three recordings or more besides: two
+    downtown watches agree with each other 20 m off the avenue — Run Mag
+    Mile, miles 0.7-0.9).
+  - **A stretch nobody recorded is a gap** (`gap_mi` in the index row), a
+    straight run for the street map to fill: the shortest way along the
+    mapped ways between its two ends, while that is no longer than 1.5
+    times the straight run, else the straight run stays (`gap_kept_mi` —
+    the tunnel into Soldier Field has no mapped way). There are two kinds.
+    Where no watch has a fix, the line runs straight to the nearest next
+    fix any of them has. Where the sweep cannot go on — the watches left
+    are failing, and "turn" after "turn" comes of following them — the line
+    goes back to the last consensus and on from where a majority next run
+    together, going the same way (`_rejoin`). A drawn route (Seattle
+    2023/24: the organiser's track) that replaces the stretch takes the
+    gap's place.
+  - Test cases for the two bullets above (2026-12-09): Soldier Field 2026
+    under McCormick Place (mile 0.43-0.70: one recording has a 390 m hole,
+    the two watches are 25-80 m apart) and into the stadium (mile
+    6.14-6.21: all three have a hole of 108-142 m); Chicago 2025 under the
+    decks on Columbus Drive (mile 0.29-0.51); Seattle 2023 and 2024 in the
+    express lanes (mile 1.5-3.0, holes up to 670 m). Nashville 2021 — one
+    recording and his watch, 150 m apart downtown — is refused by the guard
+    below; its stored line stands.
+  - **A line never has a turn none of its recordings has**
+    (`_unrecorded_turns`; Max, of a Soldier Field finish with "a hairpin
+    where no track has one, which should also never happen"): a hairpin of
+    the built line where no recording turns 90° or more stops the build of
+    that race, with the mile in its status.
+  - Tested on Boston's six own tracks (2026-12-09): one pass in 2 s, within
+    0.08 m (median) and 1.9 m (furthest) of a line iterated until it stood
+    still. Tried first and dropped: counting along one recording (the line
+    moved 2.5-12 m with which), counting along each recording's own
+    distance (the "same" place 74-111 m apart), and repeating a count along
+    the result until it stood still (rounds, half-steps, a start from every
+    recording — "way more complex than it needs to be").
+  - The pooled build (`pool`, Boston) is NOT this: it still takes the
+    consensus of Max's own tracks, as approved.
+- **A finish defined by Max** (`FINISH_AT`: Bolder Boulder, the north
+  40-yard line of the stadium field, from the official map). For a course
+  where the recordings do not mark the finish: in 2024 he stopped his watch
+  late, in 2025 it lost position in the stadium, and the other runners stop
+  theirs about 11 m past the line. Only the distance along the course
+  counts, not the position across it; a line that stops short of the finish
+  runs straight on to it. North Shore Classic (approved 2026-12-09): 12 m
+  before where its three recordings stop. Maddy's watch ran through the mat
+  at an even pace and was stopped 6 s later; at the official finish clock
+  time it is 11.6 m before the old end. The line was rebuilt from the same
+  recordings with that finish and stored again: same shape to 0.25 m, 12 m
+  shorter on the ground, so each mile mark sits up to 12 m earlier along it
+  (Max's miles moved 0.6 s at most).
 - **Organiser tracks are out** (Max, 2026-12-09). Seattle 2023 and 2024 keep
   the one already built in (the organiser's plotaroute route, approved by
   Max); none is to be looked for or added for any other race.
-- **A race with no line** (fewer than two public recordings: the 2024 time
-  trial, Boulderthon) still appears, on the watch's distance scaled to the
+- **A race with no line** (fewer than two recordings of any kind — a
+  runner's watch is one) still appears, on the watch's distance scaled to the
   official one.
 - **Temperature along a race** is display-only: hourly HRRR at the runner's
   position every 30 minutes of the clock, one file per race under
@@ -201,6 +375,15 @@ run_plots.sh: plot_long_efforts       -> output/race_paces.html
 
 ## The page
 
+- **Distance switch** (top right; the Annual tab's pill bar,
+  `widgets.toggle_bar`, id `le-class`): Marathon / Half marathon / 10K, each
+  its own plot (Max, Dec 2026) — its races only, axes fitted to them, its own
+  legend, and colour shading read within it (a distance's latest race is its
+  brightest; the recency strip shows that distance's dates). Temperature is
+  one scale for all. A distance with no race has no button; a page with one
+  distance has no switch. A race hidden in the legend stays hidden when the
+  switch comes back to its distance. The page opens on the first distance
+  that has a race.
 - **Views.** Mile splits (default) and Continuous. Lines only, no markers in
   either: gridlines mark the miles and a dip shows a walk. In Continuous a
   walk is a dotted L bridging the running either side (across at the slower
@@ -241,7 +424,5 @@ run_plots.sh: plot_long_efforts       -> output/race_paces.html
 
 ## Open
 
-- **Shorter races / other profiles.** `MIN_MILES`, the course search and the
-  tables step (Max's pipeline only) all assume marathons today.
 - Pooling with fewer than three own tracks is not settled (`POOL_MIN_OWN`):
   two do not outvote each other's errors.

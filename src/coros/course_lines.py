@@ -10,22 +10,24 @@ tall buildings inflates it (Seattle 2023, Chicago, Nashville starts read
 not accumulate anything: between two fixes that sit on the line, the
 distance covered is the line's.
 
-THE LINE of a race is built from what other runners recorded that same day
-(public RideWithGPS trips — Max's idea, Dec 2026: "if enough people captured
-it, individual failures average out"):
+THE LINE of a race is built from every recording of it made that day: other
+runners' public RideWithGPS trips (Max's idea, Dec 2026: "if enough people
+captured it, individual failures average out") and the watch of each of the
+dashboard's runners who ran it, all alike:
 
-* the MARKED COURSE is the consensus of the public race-day recordings — at
-  every step along the course, the median of where each of them is.
-  Recordings agree to a few metres wherever GPS works. With a single
-  recording there is no consensus, only a witness, and nothing outvotes its
-  errors (Nashville 2021: it wanders 12-53 m off a straight street
-  downtown). Such a line is SNAPPED TO THE STREET MAP (OpenStreetMap; Max,
-  Dec 2026) — ``_snap_to_streets``: the street sequence that stays near the
-  recording, heads the way it heads and covers the distance it covers,
-  corners rounded as a runner takes them. The recording itself is kept
-  where the course leaves the streets: where no street fits, or where Max's
-  own fixes sit on the recording and the nearest street does not (the
-  Nashville ballpark concourse);
+* the MARKED COURSE is the middle of those recordings — ``_sweep``: a
+  cross-line stepped along them, perpendicular to their average heading,
+  each point the median of where they cross it. No recording is counted
+  along and none has a role of its own. Recordings agree to a few metres
+  wherever GPS works; two cannot outvote each other's errors (Nashville
+  2021: a recording wanders 12-53 m off a straight street downtown). Every
+  line is SNAPPED TO THE STREET MAP (OpenStreetMap; Max, Dec 2026) —
+  ``_snap_to_streets``: the street sequence that stays near the line, heads
+  the way it heads and covers the distance it covers, corners rounded as a
+  runner takes them. The recordings' line is kept where the course leaves
+  the streets: where no street fits, or where the recordings agree with
+  each other and the nearest street is not where they are (the Nashville
+  ballpark concourse);
 * where the recordings do NOT agree (everyone's GPS fails under the Seattle
   freeway) the stretch is taken from a drawn route instead — the public
   route that best matches the consensus everywhere else;
@@ -37,11 +39,9 @@ it, individual failures average out"):
   the recordings stand on bends (the track is a few chords there) and
   wherever they agree with each other away from it (Seattle, mile 14: one
   block over in both years);
-* the line is cut to the START and FINISH lines: recordings begin in the
-  corral and end past the finish, Max starts on the line at the gun, so his
-  own first and last fixes mark them (the other runners' median first and
-  last fixes land within ~10 m of his in every race, and stand in when his
-  first fix came late);
+* the START and FINISH are the middle of where the recordings start and
+  stop (a watch started late or left running is not counted), unless Max
+  has defined a finish for the course (``FINISH_AT``);
 * where Max's own track leaves the marked course FOR REAL his own course
   follows it, longer or shorter by exactly the difference — kept apart from
   the marked course, as a DEPARTURE (below). Real means one of two
@@ -275,6 +275,7 @@ Building is local and by hand; the pipeline only reads the store.
 """
 from __future__ import annotations
 
+import functools
 import heapq
 import json
 import re
@@ -289,7 +290,7 @@ import numpy as np
 import pandas as pd
 
 from src.coros.build_current_log import strip_paused
-from src.profiles import get_profile
+from src.profiles import PROFILES, get_profile
 from src.shared.paths import DATA_DIR, REPO_ROOT
 from src.shared.units import METERS_PER_MILE as MI
 
@@ -330,6 +331,10 @@ ENDS_M = 150.0              # a whole recording starts and ends this close
                             # to where the others do
 MAX_ROUTES = 8              # drawn routes tried as the fallback line
 MIN_RACE_M = 18.0 * MI
+SHORT_RACES_M = (10000.0, 21097.5)  # shorter races that get a line as well:
+SHORT_RACE_TOL = 0.005              # a road 10K, a half marathon, to within this
+MIN_TRIP_POINTS = 2000      # a recording sparser than this over a marathon
+#                             (in proportion over a shorter race) is not used
 
 # A fix this close to the line is on it. Clean races sit 3.5-7 m off their
 # line at the median and 21-39 m at the 99th percentile (road width, which
@@ -341,6 +346,26 @@ AGREE_SPREAD_M = 15.0
 CONSENSUS_REACH_M = 60.0    # a recording counts toward a point within this
 LINE_STEP_M = 5.0
 LINE_SMOOTH_M = 10.0
+# The sweep that draws a race's line through the middle of its recordings
+# (``_sweep``).
+SWEEP_HOLE_M = 60.0         # consecutive fixes further apart than this: a
+#                             hole, the recording is not counted across it
+SWEEP_HEAD_M = 10.0         # a recording's heading: from this far before to
+#                             this far after where it is
+SWEEP_AHEAD_M = 60.0        # its next crossing is looked for this far along it
+SWEEP_HOLD_M = 15.0         # one already this little past the cross-line (the
+#                             inside of a bend) is counted where it is
+SWEEP_RUN_M = 100.0         # the recordings form a consensus where a majority
+                            # of them run together for at least this far (two
+                            # failing watches cross each other for less)
+SWEEP_LOOK_M = 5000.0       # ... looked for this far ahead along each of them
+SWEEP_GAP_STRETCH = 1.5     # the mapped ways across a stretch nobody recorded
+                            # are the course only while no longer than this
+                            # many times the straight line across it
+SWEEP_LEN = (0.95, 1.10)    # a swept line outside this share of the race's
+#                             distance has lost the course: nothing is written
+TURN_SEEN_DEG = 90.0        # a recording turning this much where the built
+#                             line has a hairpin has that turn too
 # The drawn route replaces the consensus only where disagreement is DENSE
 # (this share of a window this long) — an isolated blip keeps the consensus.
 BAD_WINDOW_M = 800.0
@@ -373,6 +398,12 @@ STEADY_REACH_M = 75.0       # ... out to this far (Berlin 2023's walk at mile
 HOLE_S = 10.0               # a valid run survives a hole this long
 MIN_SEG_S = 45.0            # shorter islands of valid fixes are not trusted
 CORR_SMOOTH_S = 60.0        # Gaussian sigma of the watch -> course correction
+LATE_START_S = 30.0         # a watch is taken to have been started after the
+                            # gun when the result runs this much longer than
+                            # its own time to the finish point (2026-12-09:
+                            # 108 s for the one late start, 15 s at most over
+                            # the 28 other races on a line — start/stop
+                            # presses, a line's last metres)
 # Street snapping (a line that rests on ONE recording).
 OVERPASS_URL = 'https://overpass-api.de/api/interpreter'
 OVERPASS_AGENT = 'course-research/1.0'   # the browser-style agent is refused
@@ -389,6 +420,31 @@ ROAD_KINDS = frozenset(('motorway|motorway_link|trunk|trunk_link|primary|'
 # to be believed about where: the line is the roads, start to finish, and no
 # recording is ever kept in place of them. Named by Max, race by race.
 ROADS_ONLY = frozenset(('chicago marathon',))
+# Courses that LEAN on the mapped ways: the recordings are not their own
+# witness there, so a mapped way wins over them out to ``SNAP_OFF_M`` and not
+# only ``SNAP_WITNESS_OFF_M``. Named by Max (2026-12-09: "We can't do roads
+# only for Mag Mile and Soldier Field because they have non-road parts. We
+# should lean on roads though"; Soldier Field: "use the orange variant") —
+# the tunnel under McCormick Place bends every recording 39 m off the road
+# through it. Run Mag Mile already holds Michigan Avenue and is not named.
+LEAN_ON_ROADS = frozenset(('soldier field 10',))
+# Finish lines DEFINED by Max, where the recordings do not mark one: (lat, lon) of a point on the line across the course. Only how far
+# along the course it is counts, not where across it. Bolder Boulder (Max,
+# 2026-12-09: "The official map places the finish at the north 40 yard line
+# ... The horizontal position isn't as relevant because the course is a wide
+# marked swath of the field"): in 2024 he stopped his watch late, in 2025 it
+# lost position inside the stadium, and the other runners stop theirs about
+# 11 m past the line. North Shore Classic (approved by Max, 2026-12-09): 12 m
+# before where the three recordings stop — the place of the one watch that
+# ran through the mat at an even pace at its official finish clock time
+# (11.6 m before; it was stopped 6 s later). The count-back of a late-started
+# watch reads the finish there (``pin``).
+FINISH_AT = {'bolder boulder': (40.009532, -105.267183),
+             'north shore classic': (42.188029, -87.799998)}
+FINISH_HEAD_M = 20.0        # a line short of its finish runs straight on in
+#                             the direction of this much of its end
+FINISH_REACH_M = 100.0      # a defined finish further than this from the end
+#                             of the line built is not this course's: stop
 OSM_AROUND_M = 150.0        # streets fetched within this of the recording,
 OSM_AROUND_STEP_M = 200.0   # ... sampled this often
 SNAP_STEP_M = 25.0          # one decision this often along the recording
@@ -946,7 +1002,7 @@ def _hairpins(x, y):
             for i, j in _runs(turn > HAIRPIN_DEG)]
 
 
-def _off_street(x, y, lat0, tracks, px, py, arc):
+def _off_street(x, y, lat0, tracks, px, py, arc, agreed=None):
     """Where a snapped line (px, py) runs where no recording did: [(from,
     to)] in metres along the line it was snapped from (x, y), the aggregate
     of ``tracks``. ``arc`` says how far along (x, y) each snapped point
@@ -963,7 +1019,10 @@ def _off_street(x, y, lat0, tracks, px, py, arc):
     one, is not snapped. (Measured on his Chicago examples: added length
     and added turning do not tell the snaps he accepted from the ones he
     did not; this does.) Judged only where a majority of the recordings
-    are on the line."""
+    are on the line — and, given ``agreed`` (the points of the line the
+    recordings form a consensus on), only within ``SNAP_WITNESS_M`` of one
+    of those: under a roof two failing watches are both "on the line", 40 m
+    apart, and a street between them is outside neither's error."""
     f = 111320.0 * np.cos(np.radians(lat0))
     ref = Course(y / 110540.0, x / f, lat0=lat0)
     u = np.arange(0.0, ref.s[-1], LINE_STEP_M)
@@ -974,6 +1033,11 @@ def _off_street(x, y, lat0, tracks, px, py, arc):
     side = np.vstack([(qx - lx) * nx + (qy - ly) * ny for qx, qy in
                       (_on_line(ref, tr, u) for tr in tracks)])
     there = np.isfinite(side).sum(0) >= len(tracks) // 2 + 1
+    if agreed is not None:
+        from scipy.spatial import cKDTree
+        there &= (cKDTree(np.column_stack(agreed)).query(
+            np.column_stack((lx, ly)))[0] <= SNAP_WITNESS_M
+                  if len(agreed[0]) else False)
     # The snapped line at the same steps along the line given.
     ps = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(px), np.diff(py)))))
     pu = np.interp(u, arc, ps)
@@ -1022,7 +1086,7 @@ def _keep_recorded(x, y, px, py, arc, turns):
 
 
 def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
-                     tracks=None, roads_only=False):
+                     tracks=None, roads_only=False, gaps=None, agreed=None):
     """A recorded line moved on to the streets it ran (Max, Dec 2026: one
     runner's recording wanders tens of metres beside a straight street
     downtown, and nothing outvotes it). Returns (x, y, diagnostics).
@@ -1060,7 +1124,21 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
     street, 29 m beside Macy's — inside the block. A hairpin is still the
     recordings' ("the recordings can handle that one turnaround": Canalport
     Avenue on to Cermak Road, mile 20.4, where the mapped centrelines meet
-    20 m past where all eight turn, +40 m)."""
+    20 m past where all eight turn, +40 m).
+
+    ``gaps`` [(from, to) in metres along the line given] are the stretches
+    of it nobody recorded (``_sweep``: a straight run across a tunnel or an
+    underpass, between the last place the recordings agreed and the next).
+    The straight run is no measurement, so nothing is fitted to it: one
+    decision is taken at each end, and between the two the line follows the
+    mapped ways — the shortest way along them, while that is no longer than
+    ``SWEEP_GAP_STRETCH`` times the straight run; otherwise the straight
+    run stays. No hairpin and no hand-back is read off a gap.
+
+    ``agreed`` (points): where the recordings form a consensus. Only there
+    is a stretch handed back to them (``_off_street``) or a hairpin kept
+    as they drew it."""
+    gaps = [(a, b) for a, b in (gaps or []) if b > a]
     nx, ny, ends, length = _streets(x, y, lat0, cache, roads_only)
     if roads_only:
         witness = None
@@ -1072,9 +1150,10 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
         adj[v].append((u, w))
     reach_memo = {}
 
-    def reach(src):
+    def reach(src, cutoff=SNAP_CUTOFF_M):
         """Street distance (and the way back) from a node, out to the cutoff."""
-        if src not in reach_memo:
+        memo_key = (src, cutoff)
+        if memo_key not in reach_memo:
             dist, prev, heap = {src: 0.0}, {}, [(0.0, src)]
             while heap:
                 d, u = heapq.heappop(heap)
@@ -1082,21 +1161,32 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
                     continue
                 for v, w in adj[u]:
                     nd = d + w
-                    if nd <= SNAP_CUTOFF_M and nd < dist.get(v, np.inf):
+                    if nd <= cutoff and nd < dist.get(v, np.inf):
                         dist[v], prev[v] = nd, u
                         heapq.heappush(heap, (nd, v))
-            reach_memo[src] = (dist, prev)
-        return reach_memo[src]
+            reach_memo[memo_key] = (dist, prev)
+        return reach_memo[memo_key]
 
     s = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))))
     g = np.append(np.arange(0.0, s[-1], SNAP_STEP_M), s[-1])
+    for a, b in gaps:
+        g = np.concatenate((g[(g <= a) | (g >= b)], [a, b]))
+    g = np.unique(g)
+    # (the decision after which a gap lies, and how far the streets may run
+    # across it)
+    span = {int(np.searchsorted(g, b)): SWEEP_GAP_STRETCH * (b - a) + SNAP_JUMP_M
+            for a, b in gaps}
     ox, oy = np.interp(g, s, x), np.interp(g, s, y)
     ax, ay = nx[ends[:, 0]], ny[ends[:, 0]]
     ex, ey = nx[ends[:, 1]] - ax, ny[ends[:, 1]] - ay
     l2 = np.maximum(length ** 2, 1e-9)
     # Which way the recording is heading at each step, and each street runs.
-    hx = np.interp(g + SNAP_HEAD_M, s, x) - np.interp(g - SNAP_HEAD_M, s, x)
-    hy = np.interp(g + SNAP_HEAD_M, s, y) - np.interp(g - SNAP_HEAD_M, s, y)
+    g0, g1 = g - SNAP_HEAD_M, g + SNAP_HEAD_M
+    for a, b in gaps:               # ... never read off a gap
+        g1 = np.where((g <= a) & (g1 > a), np.maximum(a, g + 1.0), g1)
+        g0 = np.where((g >= b) & (g0 < b), np.minimum(b, g - 1.0), g0)
+    hx = np.interp(g1, s, x) - np.interp(g0, s, x)
+    hy = np.interp(g1, s, y) - np.interp(g0, s, y)
     head = np.arctan2(hy, hx)
     bearing = np.arctan2(ey, ex)
     seen = np.zeros(len(g), bool)
@@ -1126,7 +1216,7 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
         c.append((-1, 0.0, float(px), float(py), 0.5 * (off / sigma) ** 2))
         cands.append(c)
 
-    def street_m(a, b):
+    def street_m(a, b, cutoff=SNAP_CUTOFF_M):
         """(street distance, node path) between two candidates."""
         if a[0] < 0 or b[0] < 0:
             return float(np.hypot(a[2] - b[2], a[3] - b[3])), None
@@ -1134,7 +1224,7 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
             return abs(a[1] - b[1]), []
         best, path = np.inf, None
         for na, da in ((ends[a[0], 0], a[1]), (ends[a[0], 1], length[a[0]] - a[1])):
-            dist, _prev = reach(int(na))
+            dist, _prev = reach(int(na), cutoff)
             for nb, db in ((ends[b[0], 0], b[1]), (ends[b[0], 1], length[b[0]] - b[1])):
                 m = da + dist.get(int(nb), np.inf) + db
                 if m < best:
@@ -1149,6 +1239,13 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
         tr = np.empty((len(prev_c), len(cur_c)))
         for i, a in enumerate(prev_c):
             for j, b in enumerate(cur_c):
+                if k in span:
+                    # Across a gap: along the mapped ways if they join the
+                    # two, else straight; no distance was measured to fit.
+                    m, _p = street_m(a, b, span[k])
+                    tr[i, j] = (np.inf if m > span[k] else
+                                SNAP_SWITCH if (a[0] < 0) != (b[0] < 0) else 0.0)
+                    continue
                 m, _p = street_m(a, b)
                 if abs(m - step) > SNAP_JUMP_M:
                     # No detour round the block to join two segments: if the
@@ -1179,10 +1276,11 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
                 qx += list(x[m])
                 qy += list(y[m])
             elif a[0] >= 0 and a[0] != b[0]:
-                _m, ends_ab = street_m(a, b)
+                cut = span.get(k, SNAP_CUTOFF_M)
+                _m, ends_ab = street_m(a, b, cut)
                 if ends_ab is not None:
                     na, nb = ends_ab
-                    _dist, prev = reach(na)
+                    _dist, prev = reach(na, cut)
                     nodes = [nb]
                     while nodes[-1] != na:
                         nodes.append(prev[nodes[-1]])
@@ -1221,7 +1319,19 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
     # outside every one of those. See ``_keep_recorded``.
     turns = _hairpins(x, y)
     off_st = ([] if roads_only or tracks is None or len(tracks) < 2
-              else _off_street(x, y, lat0, tracks, px, py, arc))
+              else _off_street(x, y, lat0, tracks, px, py, arc, agreed))
+    in_gap = lambda a, b: any(a < gb and b > ga for ga, gb in gaps)
+    turns = [t for t in turns if not in_gap(*t)]
+    if agreed is not None and turns:
+        # A hairpin is the recordings' only where they form a consensus on
+        # it: failing watches under a roof draw hairpins of their own.
+        from scipy.spatial import cKDTree
+        near_a = (cKDTree(np.column_stack(agreed)).query(
+            np.column_stack((x, y)))[0] <= SNAP_WITNESS_M
+                  if len(agreed[0]) else np.zeros(len(x), bool))
+        turns = [(a, b) for a, b in turns
+                 if near_a[(s >= a) & (s <= b)].mean() >= 0.5]
+    off_st = [t for t in off_st if not in_gap(*t)]
     if turns or off_st:
         px, py = _keep_recorded(x, y, px, py, arc, turns + off_st)
     keep = np.ones(len(px), bool)
@@ -1234,6 +1344,9 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
             'snap_median_m': round(float(np.median(moved)), 1),
             'snap_max_m': round(float(moved.max()), 0),
             'snap_len_ratio': round(_path_len(px[keep], py[keep]) / s[-1], 4),
+            'gap_kept_mi': ';'.join(
+                f'{g[k - 1] / MI:.2f}-{g[k] / MI:.2f}' for k in sorted(span)
+                if chosen[k][0] < 0 or chosen[k - 1][0] < 0),
             'hairpin_mi': ';'.join(f'{a / MI:.2f}' for a, _b in turns),
             'offstreet_mi': ';'.join(f'{a / MI:.2f}-{b / MI:.2f}'
                                      for a, b in off_st)}
@@ -1243,19 +1356,58 @@ def _snap_to_streets(x, y, lat0, cache, witness=None, straight_tol=None,
     return px[keep], py[keep], diag
 
 
-def watch_track(date):
-    """Max's own race activity of ``date``: (t from the first sample, lat,
-    lon) of its fixes — the day's longest activity, pauses stripped."""
-    details = get_profile('coros').data_dir / 'details'
-    idx = pd.read_csv(DATA_DIR / 'watch_activities.csv',
-                      dtype={'labelId': str, 'date': str})
+def _runners():
+    """(id, data folder, watch detail folder) of every runner a line is built
+    for: the profiles of the dashboard. Max's watch cache is the test
+    profile's."""
+    out = []
+    for p in PROFILES:
+        if not p.prod:
+            continue
+        home = get_profile('coros').data_dir if p.default else p.data_dir
+        out.append((p.id, p.data_dir, home / 'details'))
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def _watch_days(runner):
+    """date -> the detail files of a runner's watch activities that day. From
+    the activity index where the profile has one, else from the files' own
+    start times (local, by the timezone the watch recorded)."""
+    data, details = next((d, w) for r, d, w in _runners() if r == runner)
+    days = {}
+    if (data / 'watch_activities.csv').exists():
+        idx = pd.read_csv(data / 'watch_activities.csv',
+                          dtype={'labelId': str, 'date': str})
+        for day, lid in zip(idx['date'], idx['labelId']):
+            days.setdefault(day, []).append(details / f'{lid}.json')
+        return days
+    for path in sorted(details.glob('*.json')):
+        summ = json.loads(path.read_text()).get('summary') or {}
+        if not summ.get('startTimestamp'):
+            continue
+        local = (pd.Timestamp(summ['startTimestamp'] / 100.0, unit='s')
+                 + pd.Timedelta(minutes=15 * (summ.get('timezone') or 0)))
+        days.setdefault(local.strftime('%Y-%m-%d'), []).append(path)
+    return days
+
+
+def watch_track(date, runner=OWN_RUNNER, near_m=None):
+    """A runner's own race activity of ``date`` (Max's unless told): (t from
+    the first sample, lat, lon) of its fixes, pauses stripped. The day's
+    longest activity — or, given the race's distance ``near_m``, the one the
+    watch measured nearest it: round a 10K the warm-up and the cool-down
+    together or apart can outlast the race (Soldier Field 2026: a 37-minute
+    cool-down after a 33-minute race)."""
     best = None
-    for lid in idx.loc[idx['date'] == date, 'labelId']:
-        path = details / f'{lid}.json'
+    for path in _watch_days(runner).get(date, []):
         if not path.exists():
             continue
         rec = json.loads(path.read_text())
         n = len(rec.get('freq') or [])
+        if near_m is not None:
+            watch_m = ((rec.get('summary') or {}).get('distance') or 0) / 100.0
+            n = -abs(watch_m - near_m)
         if best is None or n > best[0]:
             best = (n, rec)
     if best is None:
@@ -1315,7 +1467,11 @@ def _consensus(tracks, seed=None):
     of the five 2024 Seattle recordings took the wrong turn): nothing can
     be matched to it there. So every recording is tried as the seed and
     the one a majority follows for the largest share of its length is
-    kept."""
+    kept.
+
+    (The pooled line of Max's own tracks and the excursion test still use
+    this; a race's line is drawn by ``_sweep``, which counts along no
+    recording at all.)"""
     if seed is None:
         best = None
         for i in range(len(tracks)):
@@ -1347,6 +1503,507 @@ def _consensus_pass(tracks, ref):
     agree = (n >= need) & (spread <= AGREE_SPREAD_M)
     x, y = _smooth_xy(x, y, LINE_STEP_M, LINE_SMOOTH_M)
     return x, y, agree, ref.lat0
+
+
+# ── the middle of several recordings: a sweep ───────────────────────────
+#
+# Max, 2026-12-09, of a line built by counting along one recording (then of
+# one counted along itself, round after round, to get rid of that): "The
+# build should not 'pick a watch', ever, for anything. The input from all
+# recordings must always be aggregated by some average that disregards
+# outliers" ... "Why do we have to choose which recording we are 'counting
+# along'??? The line should just be perpendicular to the average heading of
+# all valid paths. And what happened to disregarding invalid stretches of
+# recordings".
+#
+# So: no recording is counted along, nothing is repeated, no clock is read.
+# A cross-line is stepped along the bundle of paths, perpendicular to their
+# average heading, and each point of the line is the middle of where the
+# paths cross it. Given the same recordings in any order the line is the
+# same to the last digit.
+
+class _Path:
+    """One recording as the sweep follows it: forward only, in its own
+    order, and counted only where it has fixes."""
+
+    def __init__(self, x, y):
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        keep = np.concatenate(([True], np.hypot(np.diff(x), np.diff(y)) > 1e-6))
+        self.x, self.y = x[keep], y[keep]
+        seg = np.hypot(np.diff(self.x), np.diff(self.y))
+        self.arc = np.concatenate(([0.0], np.cumsum(seg)))
+        self.hole = seg > SWEEP_HOLE_M      # fix i -> i + 1: not recorded
+        self.a = 0.0                        # how far along itself it has been followed
+        self.joined = False
+        self.missed = 0                     # cross-lines since it was last counted
+
+    def at(self, a):
+        a = float(np.clip(a, 0.0, self.arc[-1]))
+        return (float(np.interp(a, self.arc, self.x)),
+                float(np.interp(a, self.arc, self.y)))
+
+    def heading(self, a, ahead=False):
+        """Its unit heading at ``a``: from ``SWEEP_HEAD_M`` before to as far
+        after (``ahead``: over twice that after it only). None across a
+        hole or where it has not moved."""
+        a0 = a if ahead else max(a - SWEEP_HEAD_M, 0.0)
+        a1 = min(a + (2.0 if ahead else 1.0) * SWEEP_HEAD_M, self.arc[-1])
+        i = int(np.searchsorted(self.arc, a0, 'right')) - 1
+        j = int(np.searchsorted(self.arc, a1, 'left'))
+        if a1 - a0 < 1.0 or self.hole[max(i, 0):max(j, 1)].any():
+            return None
+        (x0, y0), (x1, y1) = self.at(a0), self.at(a1)
+        d = float(np.hypot(x1 - x0, y1 - y0))
+        return None if d < 1.0 else np.array([(x1 - x0) / d, (y1 - y0) / d])
+
+    def ended(self):
+        return self.joined and self.arc[-1] - self.a < LINE_STEP_M
+
+    def _window(self):
+        # From where it is to SWEEP_AHEAD_M further along itself: further,
+        # the longer since it was last counted (it is catching the sweep up
+        # from a hole, a stop, a stretch off to one side).
+        far = self.a + SWEEP_AHEAD_M + 2.0 * LINE_STEP_M * self.missed
+        i = max(int(np.searchsorted(self.arc, self.a, 'right')) - 1, 0)
+        # ... and the first fix beyond that: the far side of a hole that
+        # begins inside the window is 100 m and more further on, and without
+        # it the hole is not seen for one (the tunnel into Soldier Field:
+        # two watches at their last fix before it read as "not crossing",
+        # which is a turn).
+        j = int(np.searchsorted(self.arc, far, 'right')) + 1
+        return i, min(max(j, i + 2), len(self.arc))
+
+    def cross(self, q, h):
+        """Where it next crosses the line through ``q`` across heading
+        ``h``, going the way of ``h``: (metres along itself, metres to the
+        left of ``q``); 'hole' where it crosses in a hole of its own;
+        'ahead' where it is already beyond the line, waiting for it; None
+        where it does not cross. Going the way of ``h``: on an out-and-back
+        the other leg crosses the same line the other way and is not
+        taken."""
+        i, j = self._window()
+        px, py = self.at(self.a)
+        g0 = (px - q[0]) * h[0] + (py - q[1]) * h[1]
+        if g0 >= 0.0:
+            # Already past the line (the inside of a bend, where the
+            # cross-lines fan): counted where it is, for a short way.
+            c = float(-(px - q[0]) * h[1] + (py - q[1]) * h[0])
+            if (self.joined and g0 <= SWEEP_HOLD_M
+                    and abs(c) <= CONSENSUS_REACH_M):
+                return self.a, c
+            # Further ahead than that: the line has yet to come to it (it
+            # waits at its last fix before a hole the line has just been
+            # taken across). Waiting is not turning away.
+            return 'ahead' if self.joined else None
+        xs = np.concatenate(([px], self.x[i + 1:j]))
+        ys = np.concatenate(([py], self.y[i + 1:j]))
+        ar = np.concatenate(([self.a], self.arc[i + 1:j]))
+        gs = (xs - q[0]) * h[0] + (ys - q[1]) * h[1]
+        up = np.nonzero((gs[:-1] < 0.0) & (gs[1:] >= 0.0))[0]
+        if not len(up):
+            return 'hole' if self.joined and self.hole[i:j - 1].any() else None
+        k = int(up[0])
+        if self.hole[i + k]:
+            return 'hole'
+        f = -gs[k] / (gs[k + 1] - gs[k])
+        cx, cy = xs[k] + f * (xs[k + 1] - xs[k]), ys[k] + f * (ys[k + 1] - ys[k])
+        c = float(-(cx - q[0]) * h[1] + (cy - q[1]) * h[0])
+        if abs(c) > CONSENSUS_REACH_M:
+            return None                     # not this passage of the course
+        return float(ar[k] + f * (ar[k + 1] - ar[k])), c
+
+    def furthest(self, p, h):
+        """The fix furthest the way of ``h`` from where it is: (metres
+        along itself, x, y)."""
+        i, j = self._window()
+        across = np.nonzero(self.hole[i:j - 1])[0]
+        if len(across):                     # (not beyond a hole)
+            j = i + int(across[0]) + 1
+        g = (self.x[i:j] - p[0]) * h[0] + (self.y[i:j] - p[1]) * h[1]
+        g[self.arc[i:j] < self.a] = -np.inf
+        if not np.isfinite(g).any():
+            return (self.a,) + self.at(self.a)
+        k = i + int(np.argmax(g))
+        return float(self.arc[k]), float(self.x[k]), float(self.y[k])
+
+
+def _mean_heading(vs):
+    vs = [v for v in vs if v is not None]
+    if not vs:
+        return None
+    v = np.median(np.array(vs), axis=0)
+    d = float(np.hypot(v[0], v[1]))
+    return v / d if d > 1e-6 else None
+
+
+def _sustained(mask, n, first=False, last=False):
+    """``mask`` with its runs of True shorter than ``n`` points cleared —
+    but for one that starts at the very beginning (``first``) or runs to the
+    very end (``last``): it is cut short by the recording, not by the
+    recordings parting."""
+    out = np.zeros(len(mask), bool)
+    for i, j in _runs(mask):
+        if j - i >= n or (first and i == 0) or (last and j == len(mask)):
+            out[i:j] = True
+    return out
+
+
+def _rejoin(paths):
+    """Where the paths next form a consensus, each looked along from where
+    it has been followed: (point, heading, {path index: metres along
+    itself}), or None. A path is running with the others from its first
+    fix, in a recorded stretch of it, that a majority of all the paths pass
+    within ``AGREE_SPREAD_M`` of, going the same way, and go on passing
+    for ``SWEEP_RUN_M``; the point is the middle of those. (Going the same
+    way: the other leg of an out-and-back is not the paths running
+    together.)"""
+    from scipy.spatial import cKDTree
+    need = len(paths) // 2 + 1
+    dense = []
+    for p in paths:
+        u = np.arange(p.a, min(p.a + SWEEP_LOOK_M, p.arc[-1]), LINE_STEP_M)
+        if p.joined and p.ended() or len(u) < 2:
+            dense.append(None)
+            continue
+        k = np.clip(np.searchsorted(p.arc, u, 'right') - 1, 0, len(p.hole) - 1)
+        u = u[~p.hole[k]]
+        if len(u) < 2:
+            dense.append(None)
+            continue
+        pts = np.column_stack((np.interp(u, p.arc, p.x),
+                               np.interp(u, p.arc, p.y)))
+        way = np.gradient(pts, axis=0)
+        dense.append((u, pts, way, cKDTree(pts)))
+    n_run = max(int(SWEEP_RUN_M / LINE_STEP_M), 1)
+    at = {}
+    for i, d in enumerate(dense):
+        if d is None:
+            continue
+        u, pts, way, _t = d
+        n = np.ones(len(u), int)
+        for j, e in enumerate(dense):
+            if j == i or e is None:
+                continue
+            k = min(16, len(e[0]))
+            dist, idx = e[3].query(pts, k=k,
+                                   distance_upper_bound=AGREE_SPREAD_M)
+            dist, idx = dist.reshape(len(u), k), idx.reshape(len(u), k)
+            near = np.isfinite(dist)
+            w = e[2][np.where(near, idx, 0)]
+            same = (w * way[:, None, :]).sum(2) > 0.0
+            n += (near & same).any(1)
+        ok = n >= need
+        ok[1:] &= np.diff(u) < 1.5 * LINE_STEP_M    # (a run ends at a hole)
+        # (... or with the recording: on the field after the stadium tunnel
+        # the watches run together for the 75 m that is left)
+        run = _sustained(ok, n_run,
+                         last=paths[i].arc[-1] - u[-1] < 2.0 * LINE_STEP_M)
+        if run.any():
+            at[i] = float(u[int(np.argmax(run))])
+    if len(at) < need:
+        return None
+    pts = np.array([paths[i].at(a) for i, a in at.items()])
+    h = _mean_heading([paths[i].heading(a, ahead=True) for i, a in at.items()])
+    return (None if h is None else (np.median(pts, axis=0), h, at))
+
+
+def _end_points(xy):
+    """The start and the end of a course from its recordings alone:
+    [(point, counted, radius)] for the two. The point is the middle of where
+    the recordings start (stop): the median east and the median north, taken
+    again without those further than ``ENDS_M`` from it (a watch started
+    late, one left running). The radius is how far from the point the
+    furthest of the recordings near it (within ``TOL_M``) starts (stops):
+    outside that circle every one of them is running."""
+    out = []
+    for e in (0, -1):
+        p = np.array([[fx[e], fy[e]] for fx, fy in xy])
+        m = np.median(p, axis=0)
+        near = np.hypot(p[:, 0] - m[0], p[:, 1] - m[1]) <= ENDS_M
+        if not near.any():
+            near[:] = True
+        m = np.median(p[near], axis=0)
+        d = np.hypot(p[:, 0] - m[0], p[:, 1] - m[1])
+        close = d <= TOL_M
+        out.append((m, near, float(d[close].max()) if close.any() else TOL_M))
+    return out
+
+
+def _sweep(xy):
+    """The middle of several recorded paths ``xy`` [(x, y) in metres]:
+    (x, y, agreed per point, diagnostics).
+
+    - It starts at the middle of where the paths start.
+    - It steps ``LINE_STEP_M`` in the average heading of the paths, draws a
+      line across (perpendicular to that heading) and puts the next point at
+      the middle of where the paths cross it. The heading is then the
+      average of theirs where they crossed.
+    - A path is counted only where it has fixes: not before its first, not
+      after its last, not across a hole in it (consecutive fixes more than
+      ``SWEEP_HOLE_M`` apart: a hole is never drawn across), and not where
+      it crosses more than ``CONSENSUS_REACH_M`` from the middle.
+    - When the paths no longer cross the line ahead they have turned: the
+      point goes at the middle of how far each of them got that way, and
+      the sweep takes the heading they leave it with. (A turnaround's tip
+      is therefore the middle of the recordings' tips, not one's.)
+    - It ends at the middle of where the paths stop.
+
+    Two places have no line of the paths' own, and get a straight run
+    nobody recorded — a GAP, returned as such, for the street map to fill
+    (Max, 2026-12-09: "if recordings don't form a consensus, it snaps to
+    the streets"):
+
+    - where no path has a fix (every watch is in a hole of its own: the
+      tunnel into a stadium): straight to the nearest fix any of them has
+      beyond its hole;
+    - where the sweep cannot go on (the paths left are failing watches — a
+      tunnel, an underpass — and "turn" after "turn" comes of following
+      them): the line goes back to the last place the paths agreed and
+      straight to where they next run together (``_rejoin``).
+
+    A consensus is a majority of the paths running together for
+    ``SWEEP_RUN_M``: two failing watches that cross each other for 30 m in
+    the middle of an underpass are not one.
+
+    Close to the start and the end some watches are not yet on, or already
+    off, and the middle of whoever is left jumps across the road as they
+    come and go (Boston's finish: six of his own watches in two groups 25 m
+    apart across Boylston Street, stopping over 18 m). So the line runs
+    straight from the start point to where it leaves the circle about it
+    (``_end_points``), and straight to the end point from where it enters
+    the circle about that.
+
+    "Middle" is the median throughout: one path's stray stretch is outvoted,
+    which takes three paths — of two, the middle is half-way between them.
+    A point is agreed where a majority of the paths were counted and their
+    scatter across the line is tight (as ``_consensus`` has it), for
+    ``SWEEP_RUN_M`` on end.
+
+    Returns (x, y, agreed per point, gaps [(from, to) in metres along the
+    line], diagnostics)."""
+    paths = [_Path(x, y) for x, y in xy]
+    (S, cs, rs), (E, ce, re_) = _end_points(xy)
+    for p, c in zip(paths, cs):
+        p.joined = bool(c)
+    need = len(paths) // 2 + 1
+    h = _mean_heading([p.heading(0.0, ahead=True) for p in paths if p.joined])
+    P = np.array(S, float)
+    X, Y, N, A, turns, stuck = [P[0]], [P[1]], [int(cs.sum())], [True], [], 0
+    gaps = []
+    n_run = max(int(SWEEP_RUN_M / LINE_STEP_M), 1)
+
+    def bridge():
+        """Back to the last place the paths agreed, and straight from there
+        to where they next run together. False: they never do again."""
+        nonlocal P, h, stuck
+        ok = _sustained(np.array(A), min(n_run, len(A)))
+        k = int(np.nonzero(ok)[0][-1]) if ok.any() else 0
+        del X[k + 1:], Y[k + 1:], N[k + 1:], A[k + 1:]
+        turns[:] = [t for t in turns if t <= k]
+        gaps[:] = [g for g in gaps if g[1] <= k]
+        to = _rejoin(paths)
+        if to is None:
+            return False
+        Q, h, at = to
+        for i, a in at.items():
+            paths[i].a, paths[i].joined, paths[i].missed = a, True, 0
+        n = max(int(np.hypot(Q[0] - X[k], Q[1] - Y[k]) / LINE_STEP_M), 1)
+        for f in np.arange(1, n) / n:
+            X.append(X[k] + f * (Q[0] - X[k]))
+            Y.append(Y[k] + f * (Q[1] - Y[k]))
+            N.append(0)
+            A.append(False)
+        P, stuck = np.array(Q, float), 0
+        X.append(P[0]); Y.append(P[1]); N.append(len(at)); A.append(False)
+        gaps.append((k, len(X) - 1))
+        return True
+
+    def across():
+        """Straight to the nearest fix beyond the holes the paths are in.
+        False: none of them has another."""
+        nonlocal P, h, stuck
+        out = []
+        for p in running:
+            i = max(int(np.searchsorted(p.arc, p.a, 'right')) - 1, 0)
+            ks = np.nonzero(p.hole[i:])[0]
+            if dark.get(id(p)) == 'ahead':      # (it is at its next fix)
+                qx, qy = p.at(p.a)
+                out.append((float(np.hypot(qx - P[0], qy - P[1])),
+                            qx, qy, id(p), p, None))
+            elif len(ks):
+                k = i + int(ks[0]) + 1
+                out.append((float(np.hypot(p.x[k] - P[0], p.y[k] - P[1])),
+                            float(p.x[k]), float(p.y[k]), id(p), p, k))
+        if not out:
+            return False
+        _d, qx, qy, _id, p, k = min(out, key=lambda e: e[:3])
+        p.a, p.missed = (p.a if k is None else float(p.arc[k])), 0
+        k0_, d = len(X) - 1, float(np.hypot(qx - P[0], qy - P[1]))
+        nh = p.heading(p.a, ahead=True)
+        h = nh if nh is not None else (np.array([qx, qy]) - P) / max(d, 1e-9)
+        n = max(int(d / LINE_STEP_M), 1)
+        for f in np.arange(1, n) / n:
+            X.append(P[0] + f * (qx - P[0]))
+            Y.append(P[1] + f * (qy - P[1]))
+            N.append(0)
+            A.append(False)
+        P, stuck = np.array([qx, qy]), 0
+        X.append(qx); Y.append(qy); N.append(1); A.append(False)
+        gaps.append((k0_, len(X) - 1))
+        return True
+
+    steps = int(3.0 * max(p.arc[-1] for p in paths) / LINE_STEP_M)
+    for _ in range(steps if h is not None else 0):
+        done = sum(p.ended() for p, c in zip(paths, ce) if c)
+        running = [p for p in paths if p.joined and not p.ended()]
+        if 2 * done >= int(ce.sum()) or not running:
+            break                           # the watches have stopped
+        q = P + LINE_STEP_M * h
+        got = [(p, p.cross(q, h)) for p in paths if not p.ended()]
+        dark = {id(p): r for p, r in got if isinstance(r, str)}
+        got = [(p, None if isinstance(r, str) else r) for p, r in got]
+        hit = [(p, r) for p, r in got if r is not None]
+        here = [p for p in running if id(p) not in dark]
+        if not here:
+            # No watch has a fix here: straight on to the next fix any of
+            # them has.
+            if across():
+                continue
+            break
+        if not hit or 2 * sum(p.joined for p, _r in hit) < len(here):
+            # The paths do not cross the line ahead: they have turned.
+            far = [p.furthest(P, h) for p in here]
+            for p, (a, _x, _y) in zip(here, far):
+                p.a, p.missed = a, 0
+            nh = _mean_heading([p.heading(p.a, ahead=True) for p in here])
+            stuck += 1
+            if nh is None or stuck > 3:
+                # Not a turn: there is no following these paths.
+                if bridge():
+                    continue
+                break
+            P = np.array([np.median([f[1] for f in far]),
+                          np.median([f[2] for f in far])])
+            h = nh
+            turns.append(len(X))
+            X.append(P[0]); Y.append(P[1]); N.append(len(far))
+            A.append(len(far) >= need)
+            continue
+        for p, r in got:
+            if r is None:
+                p.missed += int(p.joined)
+            else:
+                p.a, p.joined, p.missed = r[0], True, 0
+        c = np.array([r[1] for _p, r in hit])
+        mid = float(np.median(c))
+        spread = 1.4826 * float(np.median(np.abs(c - mid)))
+        P = q + mid * np.array([-h[1], h[0]])
+        nh = _mean_heading([p.heading(p.a) for p, _r in hit])
+        h = h if nh is None else nh
+        stuck = 0
+        X.append(P[0]); Y.append(P[1]); N.append(len(hit))
+        A.append(len(hit) >= need and spread <= AGREE_SPREAD_M)
+    X, Y, N, A = np.array(X), np.array(Y), np.array(N), np.array(A)
+    A = _sustained(A, n_run, first=True, last=True)
+    # Smoothed as lightly as the consensus was (over LINE_SMOOTH_M), the
+    # turn points left where they are.
+    sx, sy = X.copy(), Y.copy()
+    sx[1:-1] = 0.25 * X[:-2] + 0.5 * X[1:-1] + 0.25 * X[2:]
+    sy[1:-1] = 0.25 * Y[:-2] + 0.5 * Y[1:-1] + 0.25 * Y[2:]
+    tk = np.array(turns + [k for g in gaps for k in g], int)
+    sx[tk], sy[tk] = X[tk], Y[tk]
+    X, Y = sx, sy
+    k0 = 1
+    while k0 < len(X) - 1 and np.hypot(X[k0] - S[0], Y[k0] - S[1]) < rs:
+        k0 += 1
+    k1 = len(X) - 1
+    while k1 > k0 and np.hypot(X[k1] - E[0], Y[k1] - E[1]) < re_:
+        k1 -= 1
+
+    def straight(p, q_):
+        n = max(int(np.hypot(q_[0] - p[0], q_[1] - p[1]) / LINE_STEP_M), 1)
+        f = np.arange(n) / n                # p and on, short of q_
+        return p[0] + f * (q_[0] - p[0]), p[1] + f * (q_[1] - p[1])
+
+    ax, ay = straight(S, (X[k0], Y[k0]))
+    bx, by = straight((X[k1], Y[k1]), E)
+    x = np.concatenate((ax, X[k0:k1], bx, [E[0]]))
+    y = np.concatenate((ay, Y[k0:k1], by, [E[1]]))
+    agree = np.concatenate((np.repeat(A[k0], len(ax)), A[k0:k1],
+                            np.repeat(A[k1], len(bx) + 1)))
+    s = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))))
+    at = len(ax) + np.array([k for k in turns if k0 <= k < k1], int) - k0
+    thin = N[k0:k1] < min(need, len(paths))
+    # The gaps, in metres along the line returned. The straight run from
+    # (to) an end is one as well where it is longer than a hole: the watches
+    # were not recording there.
+    off = len(ax) - k0
+    gap_m = [(float(s[max(a, k0) + off]), float(s[min(b, k1) + off]))
+             for a, b in gaps if b > k0 and a < k1]
+    if s[len(ax)] > SWEEP_HOLE_M:
+        gap_m.insert(0, (0.0, float(s[len(ax)])))
+    if s[-1] - s[len(ax) + k1 - k0] > SWEEP_HOLE_M:
+        gap_m.append((float(s[len(ax) + k1 - k0]), float(s[-1])))
+    for a, b in gap_m:
+        agree[(s >= a) & (s <= b)] = False
+    info = {
+        'start_n': int(cs.sum()), 'end_n': int(ce.sum()),
+        'start_straight_m': round(float(np.hypot(X[k0] - S[0], Y[k0] - S[1])), 1),
+        'end_straight_m': round(float(np.hypot(X[k1] - E[0], Y[k1] - E[1])), 1),
+        'turn_mi': ';'.join(f'{s[k] / MI:.2f}' for k in at),
+        'thin_m': round(float(thin.sum()) * LINE_STEP_M, 0),
+        'gap_mi': ';'.join(f'{a / MI:.2f}-{b / MI:.2f}' for a, b in gap_m),
+        'swept_m': round(float(s[-1]), 0)}
+    return x, y, agree, gap_m, info
+
+
+def _turn_in(x, y):
+    """The most a path turns within ``HAIRPIN_WINDOW_M`` (degrees), its
+    heading taken over ``HAIRPIN_BASE_M`` either side as ``_hairpins``
+    takes a line's."""
+    s = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))))
+    if s[-1] < 2.0 * HAIRPIN_BASE_M + LINE_STEP_M:
+        return 0.0
+    e = np.arange(0.0, s[-1], LINE_STEP_M)
+    px, py = np.interp(e, s, x), np.interp(e, s, y)
+    b = max(int(HAIRPIN_BASE_M / LINE_STEP_M), 1)
+    n = max(int(HAIRPIN_WINDOW_M / LINE_STEP_M / 2.0), 1)
+    if len(e) <= 2 * b + 1:
+        return 0.0
+    head = np.unwrap(np.arctan2(py[2 * b:] - py[:-2 * b],
+                                px[2 * b:] - px[:-2 * b]))
+    w = min(2 * n, len(head) - 1)
+    if w < 1:
+        return 0.0
+    return float(np.degrees(np.abs(head[w:] - head[:-w])).max())
+
+
+def _unrecorded_turns(x, y, xy):
+    """The hairpins of a built line that none of its recordings ``xy`` has:
+    [metres along the line]. Max, 2026-12-09, of a Soldier Field finish
+    with "a hairpin where no track has one, which should also never
+    happen". A recording has the turn when its own path, where it passes
+    within ``CONSENSUS_REACH_M`` of the hairpin, turns more than
+    ``TURN_SEEN_DEG`` within the same window (less than the line's
+    ``HAIRPIN_DEG``: a watch rounds a corner the streets draw sharp)."""
+    s = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))))
+    out = []
+    for a, b in _hairpins(x, y):
+        m = 0.5 * (a + b)
+        cx, cy = float(np.interp(m, s, x)), float(np.interp(m, s, y))
+        seen = False
+        for fx, fy in xy:
+            near = np.hypot(fx - cx, fy - cy) <= CONSENSUS_REACH_M
+            for i, j in _runs(near):
+                i, j = max(i - 5, 0), min(j + 5, len(fx))
+                if _turn_in(fx[i:j], fy[i:j]) >= TURN_SEEN_DEG:
+                    seen = True
+                    break
+            if seen:
+                break
+        if not seen:
+            out.append(m)
+    return out
 
 
 def _splice(x, y, agree, lat0, routes):
@@ -1450,35 +2107,32 @@ def _splice(x, y, agree, lat0, routes):
     return np.concatenate(px), np.concatenate(py), ident, replaced
 
 
-def _ends(line, own, others):
-    """Where the start and finish lines sit on a consensus line: (start m,
-    end m, diagnostics). Max starts on the start line at the gun and stops
-    his watch at the finish, so his own first and last fixes mark them; the
-    other runners' (median) stand in when his first fix came late or an end
-    of his track is off the line."""
-    t, la, lo = own
-    s, xt = line.match(t, la, lo, t0=0.0)
-    firsts, lasts = [], []
-    for ot, ola, olo in others:
-        os_, oxt = line.match(ot, ola, olo)
-        on = np.nonzero(oxt <= TOL_M)[0]
-        if len(on):
-            firsts.append(os_[on[0]])
-            lasts.append(os_[on[-1]])
-    rec_a = float(np.median(firsts)) if firsts else 0.0
-    rec_b = float(np.median(lasts)) if lasts else float(line.s[-1])
-    on = np.nonzero(xt <= TOL_M)[0]
-    own_a = float(s[on[0]]) if len(on) and t[on[0]] <= START_LOCK_S else np.nan
-    own_b = (float(s[on[-1]])
-             if len(on) and t[-1] - t[on[-1]] <= START_LOCK_S else np.nan)
-    a = own_a if np.isfinite(own_a) else rec_a
-    b = own_b if np.isfinite(own_b) else rec_b
-    if not b > a:
-        a, b = 0.0, float(line.s[-1])
-    return a, b, {'start_by': 'own' if np.isfinite(own_a) else 'recordings',
-                  'start_own_m': round(own_a, 0), 'start_rec_m': round(rec_a, 0),
-                  'end_own_m': round(float(line.s[-1]) - own_b, 0),
-                  'end_rec_m': round(float(line.s[-1]) - rec_b, 0)}
+def _to_finish(line, finish):
+    """``line`` (a Course from where the recordings began to where they
+    stopped) and where along it a finish defined in ``FINISH_AT`` lies:
+    (line, finish m). A finish beyond the end of the line is reached by
+    running the line straight on."""
+    fx, fy = _xy([finish[0]], [finish[1]], line.lat0)
+    k = int(np.searchsorted(line.s, line.s[-1] - FINISH_HEAD_M))
+    ux, uy = line.x[-1] - line.x[k], line.y[-1] - line.y[k]
+    n = float(np.hypot(ux, uy))
+    ux, uy = ux / n, uy / n
+    ahead = float((fx[0] - line.x[-1]) * ux + (fy[0] - line.y[-1]) * uy)
+    if abs(ahead) > FINISH_REACH_M:
+        raise SystemExit(f'[course_lines] the finish defined for this course '
+                         f'is {ahead:+.0f} m from the end of the line built')
+    if ahead <= 0.0:
+        # Already passed: the point of the line's end stretch abeam of it.
+        tail = line.s >= line.s[-1] - FINISH_REACH_M
+        along = (line.x[tail] - fx[0]) * ux + (line.y[tail] - fy[0]) * uy
+        return line, float(line.s[tail][int(np.argmin(np.abs(along)))])
+    # ... and a step or two past it: a Course drops the end of its last step.
+    more = np.arange(LINE_STEP_M, ahead + 3.0 * LINE_STEP_M, LINE_STEP_M)
+    f = 111320.0 * np.cos(np.radians(line.lat0))
+    x = np.concatenate((line.x, line.x[-1] + more * ux))
+    y = np.concatenate((line.y, line.y[-1] + more * uy))
+    out = Course(y / 110540.0, x / f, lat0=line.lat0)
+    return out, float(line.s[-1]) + ahead
 
 
 def _excursions(line, own, others):
@@ -1722,10 +2376,14 @@ def _recordings(date, event, place, total_m, own):
     same ground as Max's own track: [(wobble, id, track)], best first."""
     lat_c, lon_c = float(np.median(own[1])), float(np.median(own[2]))
     # Other runners name the race their own way, so the event's name is
-    # searched and, for a marathon, the bare word as well.
+    # searched and the bare words for its distance as well.
     found = _search(event, place, trips=True)
     if abs(total_m - 42195.0) < 500.0:
         found = found + _search('marathon', place, trips=True)
+    elif total_m < MIN_RACE_M:
+        for word in (('half marathon', 'half') if total_m > 15000.0
+                     else ('10k',)) + ('race',):
+            found = found + _search(word, place, trips=True)
     cand, seen = [], set()
     for res in found:
         o = res.get(res.get('type') or '', {})
@@ -1740,7 +2398,8 @@ def _recordings(date, event, place, total_m, own):
     got = []
     for ident in cand[:MAX_TRIP_FETCH]:
         tr = _track('trip', ident)
-        if tr is None or len(tr[0]) < 2000:
+        if tr is None or len(tr[0]) < MIN_TRIP_POINTS * min(
+                1.0, total_m / 42195.0):
             continue
         # On the same ground as Max's race.
         tx, ty = _xy(tr[1], tr[2], lat_c)
@@ -1770,43 +2429,59 @@ def _recordings(date, event, place, total_m, own):
     return [(w, i, tr) for _r, w, i, tr in trips[:MAX_TRIPS]]
 
 
-def build_line(date, event, place, total_m):
-    """Build and write the line of one race. Returns its index row."""
-    own = watch_track(date)
-    row = {'date': date, 'event': event, 'trips': 0, 'route': '',
+def build_line(date, event, place, total_m, runners=(OWN_RUNNER,)):
+    """Build and write the line of one race, run by ``runners``. Returns its
+    index row.
+
+    Every recording of the race is one path through the sweep, and none has
+    a role of its own: the public race-day recordings and the watch of each
+    of the dashboard's runners who ran it alike (Max, 2026-12-09: "We are
+    building authoritative course maps that are followed by both profiles.
+    There is no reason why one profile or the other should get more weight
+    when it comes to the map, or why one profile should be ignored"). The
+    start and the finish are the middle of where they all start and stop."""
+    watches = [(r, tr) for r, tr in ((r, watch_track(date, r, total_m))
+                                     for r in runners) if tr is not None]
+    row = {'date': date, 'event': event, 'trips': 0, 'watches': '', 'route': '',
            'route_m': 0.0, 'agreed_pct': np.nan, 'excursions': 0,
            'solo': 0, 'extra_m': 0.0, 'total_m': np.nan,
-           'own_on_line_pct': np.nan, 'snapped_pct': np.nan,
+           'watch_on_line_pct': '', 'snapped_pct': np.nan,
            'snap_median_m': np.nan, 'snap_max_m': np.nan,
            'snap_len_ratio': np.nan, 'snap_kept_mi': '',
            'straight_pct': np.nan, 'hairpin_mi': '', 'offstreet_mi': '',
            'official': '',
-           'official_pct': np.nan, 'hooks': 0, 'start_by': '',
-           'start_own_m': np.nan,
-           'start_rec_m': np.nan, 'end_own_m': np.nan, 'end_rec_m': np.nan,
+           'official_pct': np.nan, 'hooks': 0, 'start_n': 0, 'end_n': 0,
+           'start_straight_m': np.nan, 'end_straight_m': np.nan,
+           'turn_mi': '', 'thin_m': np.nan, 'gap_mi': '', 'gap_kept_mi': '',
+           'swept_m': np.nan, 'end_by': '',
            'status': ''}
-    if own is None or not event or not place:
+    if not watches or not event or not place:
         row['status'] = 'no watch track / event / place'
         return row
-    trips = _recordings(date, event, place, total_m, own)
+    # (A watch track only tells the search where the race was.)
+    trips = _recordings(date, event, place, total_m, watches[0][1])
+    recs = [tr for _w, _i, tr in trips] + [tr for _r, tr in watches]
     row['trips'] = len(trips)
-    if not trips:
-        row['status'] = 'no public race-day recording'
+    row['watches'] = ';'.join(r for r, _tr in watches)
+    if len(recs) < 2:
+        # One recording is a witness, not a line: nothing outvotes its errors.
+        row['status'] = 'fewer than two recordings'
         return row
-    # One recording is a witness, not a consensus: nothing outvotes its own
-    # errors. It still serves, because pinning only trusts Max's fixes where
-    # they sit on the line — where two independent watches agree.
-    x, y, agree, lat0 = _consensus([tr for _w, _i, tr in trips])
+    lat0 = float(np.median(np.concatenate([tr[1] for tr in recs])))
+    x, y, agree, gaps, swept = _sweep([_xy(tr[1], tr[2], lat0) for tr in recs])
+    row.update(swept)
+    s0 = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))))
+    gap_ends = [[(float(np.interp(v, s0, x)), float(np.interp(v, s0, y)))
+                 for v in g] for g in gaps]
     row['agreed_pct'] = round(100.0 * float(agree.mean()), 1)
+    held = (x[agree], y[agree])     # where the recordings vouch for the line
+    if not (SWEEP_LEN[0] * total_m <= swept['swept_m']
+            <= SWEEP_LEN[1] * total_m):
+        row['status'] = (f"the sweep lost the course: {swept['swept_m']:.0f} m"
+                         f" of {total_m:.0f}")
+        return row
     roads = _event_key(event) in ROADS_ONLY
-    if len(trips) == 1:
-        # Nothing outvotes a lone recording's errors; the street map does.
-        x, y, snap = _snap_to_streets(x, y, lat0, RAW_DIR / f'osm_{date}.json',
-                                      witness=_xy(own[1], own[2], lat0),
-                                      straight_tol=POOL_STRAIGHT_TOL_M,
-                                      roads_only=roads)
-        row.update(snap)
-        agree = np.ones(len(x), bool)
+    lean = _event_key(event) in LEAN_ON_ROADS
     official = _official(date)
     if official is not None:
         row['official'] = official[0]
@@ -1837,40 +2512,78 @@ def build_line(date, event, place, total_m):
     x, y, route, replaced = _splice(x, y, agree, lat0, routes)
     row['route'] = '' if route is None else str(route)
     row['route_m'] = round(replaced, 0)
-    if len(trips) > 1:
-        # Every line takes the street's shape (Max, 2026-12-09: "We need to
-        # apply the same street snapping we just put on Boston. It should
-        # be the default for every course. Aloha St at Mile 1.1 is wavy").
-        # A consensus of recordings is its own witness: held tightly, so a
-        # street 25 m off is not the course and a park path stays a path.
-        x, y, snap = _snap_to_streets(x, y, lat0, RAW_DIR / f'osm_{date}.json',
-                                      witness=(x, y),
-                                      straight_tol=POOL_STRAIGHT_TOL_M,
-                                      tracks=[tr for _w, _i, tr in trips],
-                                      roads_only=roads)
-        row.update(snap)
+    # Every line takes the street's shape (Max, 2026-12-09: "We need to
+    # apply the same street snapping we just put on Boston. It should
+    # be the default for every course. Aloha St at Mile 1.1 is wavy").
+    # Where the recordings agree (a majority of them counted, their scatter
+    # tight) they vouch for the line and it is held tightly: a street 25 m
+    # off is not the course and a park path stays a path. Where they do not
+    # — two watches 40 m apart between towers — nothing vouches for the
+    # middle of them and the street map has the say, out to ``SNAP_OFF_M``.
+    # (What a second watch did for a lone recording as its "witness", keyed
+    # now to the recordings agreeing and not to whose watch it is.)
+    # Only where they agree, too, is a hairpin kept as they drew it or a
+    # snapped stretch that lies outside every one of them handed back —
+    # under a roof failing watches draw hairpins of their own, and two of
+    # them 40 m apart have a street between them "outside" neither's error
+    # (Soldier Field 2026 under McCormick Place; Chicago 2025 under the
+    # decks on Columbus Drive). The hand-back needs three or more of them:
+    # two downtown watches agree with each other and sit 20 m off the
+    # avenue together (Run Mag Mile 2025, miles 0.7-0.9), and two cannot
+    # outvote the street map.
+    # A stretch nobody recorded (a gap of the sweep) is the street map's to
+    # fill — unless a drawn route (the track) has already taken its place.
+    s1 = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))))
+    gaps = []
+    for (ax_, ay_), (bx_, by_) in gap_ends:
+        da, db = np.hypot(x - ax_, y - ay_), np.hypot(x - bx_, y - by_)
+        i = int(np.argmin(da))
+        j = i + int(np.argmin(db[i:]))
+        if da[i] <= 1.0 and db[j] <= 1.0 and j > i:
+            gaps.append((float(s1[i]), float(s1[j])))
+    x, y, snap = _snap_to_streets(x, y, lat0, RAW_DIR / f'osm_{date}.json',
+                                  witness=None if lean else held,
+                                  straight_tol=POOL_STRAIGHT_TOL_M,
+                                  tracks=recs if len(recs) > 2 else None,
+                                  roads_only=roads, gaps=gaps, agreed=held)
+    row.update(snap)
     x, y, row['hooks'] = _despur(x, y)
     f = 111320.0 * np.cos(np.radians(lat0))
-    # The line so far runs from where the recordings began to where they
-    # stopped — in the corral, past the finish. The course is the part
-    # between the two lines on the road.
-    whole = Course(y / 110540.0, x / f)
-    a_m, b_m, ends = _ends(whole, own, [tr for _w, _i, tr in trips])
-    row.update(ends)
-    keep = (whole.s >= a_m) & (whole.s <= b_m)
-    wlat, wlon = whole.latlon()
+    # The swept line runs from the middle of where the recordings start to
+    # the middle of where they stop: those are the start and the finish,
+    # unless Max has defined a finish for the course.
+    full = Course(y / 110540.0, x / f)
+    b_m = float(full.s[-1])
+    finish = FINISH_AT.get(_event_key(event))
+    if finish is not None:
+        full, b_m = _to_finish(full, finish)
+        row['end_by'] = 'defined finish'
+    keep = full.s <= b_m
+    wlat, wlon = full.latlon()
     line = Course(wlat[keep], wlon[keep], total=total_m)
-    # Real excursions: shared with other runners, or proved by the clock.
-    # The line written is the MARKED course; they are reported here and
-    # stored per runner (``measure_departures``), never built into it.
-    cuts = _excursions(line, own, [tr for _w, _i, tr in trips])
+    # A line never has a turn none of its recordings has: the build stops.
+    odd = _unrecorded_turns(line.x, line.y,
+                            [_xy(tr[1], tr[2], line.lat0) for tr in recs])
+    if odd:
+        row['status'] = ('a turn no recording has at mile '
+                         + ', '.join(f'{m / MI:.2f}' for m in odd))
+        return row
+    # What follows only describes the line: where the first of the runners
+    # left it (real excursions — shared with other runners, or proved by the
+    # clock; stored per runner by ``measure_departures``, never built into
+    # the line), and how much of each runner's watch track lies on it.
+    who, own = watches[0]
+    cuts = _excursions(line, own, [tr for tr in recs if tr is not own])
     ran, extra_total, n_exc = _with_departures(line, cuts)
     row['solo'] = sum(int(c[5] == 0) for c in cuts)
     row['excursions'] = n_exc
     row['extra_m'] = round(extra_total, 0)
     row['total_m'] = round(ran.total, 0)
-    s, xt = ran.match(own[0], own[1], own[2], t0=0.0)
-    row['own_on_line_pct'] = round(100.0 * float((xt <= TOL_M).mean()), 1)
+    on = []
+    for r, tr in watches:
+        _s, xt = (ran if r == who else line).match(tr[0], tr[1], tr[2], t0=0.0)
+        on.append(f'{r} {100.0 * float((xt <= TOL_M).mean()):.1f}')
+    row['watch_on_line_pct'] = ';'.join(on)
     lat, lon = line.latlon()
     LINE_DIR.mkdir(parents=True, exist_ok=True)
     pd.DataFrame({'s_m': np.round(line.s, 2), 'lat': np.round(lat, 7),
@@ -1994,7 +2707,10 @@ def measure_departures(date, define=True):
         raise SystemExit(f'[course_lines] {date} is not one of the races')
     event, place, total_m = info[date]
     path = course_file(date, event)
-    course, own = load_course(date, event), watch_track(date)
+    course = load_course(date, event)
+    own = watch_track(date, near_m=total_m)
+    if own is None and not define:
+        return                      # not a race of his: nothing to measure
     if course is None or own is None:
         raise SystemExit(f'[course_lines] no stored course / track: {date}')
     trips = _recordings(date, event, place, total_m, own)
@@ -2108,7 +2824,8 @@ def pool(event, years=None):
     total_m = found[0][1]
     if any(abs(tot - total_m) > 1.0 for _d, tot in found):
         raise SystemExit('[course_lines] not one course: distances differ')
-    owns = [(d, tr) for d, tr in ((d, watch_track(d)) for d, _t in found)
+    owns = [(d, tr) for d, tr in ((d, watch_track(d, near_m=tot))
+                                  for d, tot in found)
             if tr is not None]
     recs = []
     for d, _tot in found:
@@ -2309,20 +3026,87 @@ def _trusted(tf, xt):
     return (xt <= TOL_M) | ((xt <= STEADY_REACH_M) & steady)
 
 
-def pin(course, t, d, tf, lat, lon):
+def pin(course, t, d, tf, lat, lon, result_s=None):
     """Course distance at each stream sample.
 
     ``t``/``d`` are the stream (clock s, the watch's non-decreasing distance
     m), ``tf``/``lat``/``lon`` its fixes on the same clock; the clock's first
-    sample is the gun, at distance 0. Returns ``(pos, gaps)``: the course
-    distance per sample and the ``[(t0, t1)]`` stretches covered at one even
-    pace because nothing inside them could be trusted. None when no stretch
-    of the track holds the line."""
+    sample is the gun, at distance 0 — unless the race's result says the
+    watch was started late (below). Returns ``(pos, gaps, lead_s)``: the
+    course distance per sample, the ``[(t0, t1)]`` stretches covered at one
+    even pace because nothing inside them could be trusted, and how long the
+    race had been running at the first sample (0 for a watch started at the
+    gun). None when no stretch of the track holds the line.
+
+    A WATCH STARTED AFTER THE GUN (Max, 2026-12-09: "check the time at which
+    Maddy crosses the finish point, count back to the watch's start time and
+    place on the course, and fill in the missing start of the course with
+    the missing time"). ``result_s`` is the official time on this clock. The
+    time from the first sample to the finish point of the line (to the end
+    of the recording, if it stops before it) is the watch's own; what the
+    result has beyond it is how long before the first sample the gun went.
+    Past ``LATE_START_S`` the gun is put there: ``lead_s`` is that time, the
+    first sample sits down the course — where its fixes put it, or, when the
+    first trusted fix comes later, on one even pace from the gun to that fix
+    — and the stretch from the gun is returned as a gap (it begins before
+    ``t[0]``; the caller adds the gun as a sample).
+
+    The fixes are then matched to the line a second time, from that gun. The
+    first match takes the first sample for the gun and looks for the opening
+    fixes only as far along as could have been run since, so a watch that
+    came on down the course has its first fixes off the line it is standing
+    on until the search reaches them (North Shore 2026: real fixes from 2 s,
+    1-3 m off the line at 298 m, not matched before 28 s). The time counted
+    back does not depend on them: it is read at the finish."""
     t, d = np.asarray(t, float), np.asarray(d, float)
     tf = np.asarray(tf, float)
     if len(tf) < 60:
         return None
-    s, xt = course.match(tf, lat, lon, t0=t[0], tol=STEADY_REACH_M)
+    out = _pin_from(course, t, d, tf, lat, lon, float(t[0]))
+    if out is None:
+        return None
+    pos, gaps, first = out
+    lead = _missing_start(course, t, pos, first, result_s)
+    if lead > 0.0:
+        again = _pin_from(course, t, d, tf, lat, lon, float(t[0]) - lead)
+        if again is not None:
+            lead2 = _missing_start(course, t, again[0], again[2], result_s)
+            if lead2 > 0.0:
+                (pos, gaps, first), lead = again, lead2
+        if first > 0:
+            # No trusted fix at the first sample: one even pace from the gun
+            # to the first trusted fix.
+            span = slice(0, first + 1)
+            pos[span] = (pos[first] * (t[span] - t[0] + lead)
+                         / (t[first] - t[0] + lead))
+        gaps.append((float(t[0]) - lead, float(t[first])))
+    return pos, gaps, lead
+
+
+def _missing_start(course, t, pos, first, result_s):
+    """How long before the first sample the gun went, by the result: the
+    official time less the watch's own time to the line's finish point (to
+    the end of the recording, if it stops before it). 0 unless that is past
+    ``LATE_START_S`` and the first sample is down the course."""
+    if result_s is None:
+        return 0.0
+    # The finish point on the watch's clock, counted back by the result.
+    end = min(float(course.total), float(pos[-1]))
+    j = int(np.argmax(pos >= end))
+    cross = float(t[j])
+    if j > 0 and pos[j] > pos[j - 1]:
+        cross -= ((pos[j] - end) / (pos[j] - pos[j - 1])
+                  * (t[j] - t[j - 1]))
+    missing = float(result_s) - (cross - float(t[0]))
+    return missing if missing > LATE_START_S and pos[first] > 0 else 0.0
+
+
+def _pin_from(course, t, d, tf, lat, lon, gun):
+    """``pin`` for a gun at clock ``gun``: (pos, gaps, index of the first
+    sample placed by a trusted fix), the stretch before that sample run from
+    distance 0 at ``t[0]``. None when no stretch of the track holds the
+    line."""
+    s, xt = course.match(tf, lat, lon, t0=gun, tol=STEADY_REACH_M)
     ok = _trusted(tf, xt)
     dw = np.interp(tf, t, d)
     # Runs of valid fixes: unbroken but for short holes, long enough, and
@@ -2380,30 +3164,58 @@ def pin(course, t, d, tf, lat, lon):
         gaps.append((float(t[i - 1]), float(t[j])))
     pos = np.interp(t, t[known], pos[known])        # one even pace per gap
     pos = np.maximum.accumulate(np.maximum(pos, 0.0))
-    return pos, gaps
+    return pos, gaps, first
 
 
 # ── driver ──────────────────────────────────────────────────────────────
 
-def races():
-    """(date, event, place, official distance m) of every race long enough
-    to be an effort and with a watch activity to pin."""
-    rc = pd.read_csv(DATA_DIR / 'races.csv', dtype={'date': str})
-    rc['date'] = rc['date'].str[:10]
-    rc = rc[rc['distance_m'] >= MIN_RACE_M].drop_duplicates('date')
-    daily = pd.read_csv(DATA_DIR / 'daily.csv', dtype={'date': str})
-    place = daily.drop_duplicates('date').set_index('date')['city_state']
-    idx = pd.read_csv(DATA_DIR / 'watch_activities.csv', dtype={'date': str})
-    have = set(idx['date'])
-    out = []
-    for r in rc.itertuples():
-        if r.date not in have:
+def _race_runners():
+    """{date: (event, place, official distance m, [runners])} of every race
+    that gets a line: long enough to be an effort, or a half marathon or a
+    10K off the track — and with a watch activity of its runner to pin. A
+    race two runners of the dashboard ran is one race."""
+    out = {}
+    for runner, data, _details in _runners():
+        if not (data / 'races.csv').exists():
             continue
-        ev = r.event if isinstance(r.event, str) else ''
-        pl = place.get(r.date)
-        out.append((r.date, ev.strip(), pl if isinstance(pl, str) else '',
-                    float(r.distance_m)))
-    return out
+        rc = pd.read_csv(data / 'races.csv', dtype={'date': str})
+        rc['date'] = rc['date'].str[:10]
+        dist = rc['distance_m'].astype(float)
+        short = np.zeros(len(rc), bool)
+        for d in SHORT_RACES_M:
+            short |= ((dist - d).abs() <= SHORT_RACE_TOL * d).values
+        short &= (rc['surface'] != 'Track').values
+        rc = rc[(dist >= MIN_RACE_M).values | short].drop_duplicates('date')
+        daily = pd.read_csv(data / 'daily.csv', dtype={'date': str})
+        place = daily.drop_duplicates('date').set_index('date')['city_state']
+        have = _watch_days(runner)
+        for r in rc.itertuples():
+            if r.date not in have:
+                continue
+            ev = r.event.strip() if isinstance(r.event, str) else ''
+            pl = place.get(r.date)
+            tot = float(r.distance_m)
+            if r.date not in out:
+                out[r.date] = (ev, pl if isinstance(pl, str) else '', tot,
+                               [runner])
+                continue
+            ev0, _pl0, tot0, who = out[r.date]
+            if (_event_key(ev0) != _event_key(ev)
+                    or abs(tot0 - tot) > SHORT_RACE_TOL * tot0):
+                # Lines are filed by date: two different races on one date
+                # (a marathon and its half, say) cannot both be built yet.
+                raise SystemExit(
+                    f'[course_lines] {r.date}: two different races — '
+                    f'{ev0} ({tot0:.0f} m) and {ev} ({tot:.0f} m, {runner})')
+            who.append(runner)
+    return dict(sorted(out.items()))
+
+
+def races():
+    """(date, event, place, official distance m) of every race that gets a
+    line (``_race_runners``)."""
+    return [(d, ev, pl, tot)
+            for d, (ev, pl, tot, _who) in _race_runners().items()]
 
 
 def main(only=()):
@@ -2413,11 +3225,11 @@ def main(only=()):
     if only and INDEX.exists():
         old = pd.read_csv(INDEX, dtype={'date': str})
         rows = old[~old['date'].isin(only)].to_dict('records')
-    for date, event, place, total in races():
+    for date, (event, place, total, who) in _race_runners().items():
         if only and date not in only:
             continue
         try:
-            row = build_line(date, event, place, total)
+            row = build_line(date, event, place, total, who)
         except Exception as exc:                      # one race must not
             row = {'date': date, 'event': event,      # stop the others
                    'status': f'failed: {type(exc).__name__}: {exc}'}
@@ -2428,11 +3240,12 @@ def main(only=()):
               f" ({row.get('route_m')} m) excursions={row.get('excursions')} "
               f"(solo {row.get('solo')}, {row.get('extra_m')} m) "
               f"total={row.get('total_m')} "
-              f"own on line={row.get('own_on_line_pct')}% "
-              f"start by {row.get('start_by')} (own {row.get('start_own_m')} "
-              f"/ recordings {row.get('start_rec_m')} m in; end own "
-              f"{row.get('end_own_m')} / recordings {row.get('end_rec_m')} "
-              f"m before the last point)")
+              f"watches on line={row.get('watch_on_line_pct')} % "
+              f"start: {row.get('start_n')} recordings, straight for "
+              f"{row.get('start_straight_m')} m; end: {row.get('end_n')}, "
+              f"{row.get('end_straight_m')} m; turns at mile "
+              f"{row.get('turn_mi') or '-'}; fewer than a majority counted "
+              f"on {row.get('thin_m')} m")
     LINE_DIR.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).sort_values('date').to_csv(INDEX, index=False)
 

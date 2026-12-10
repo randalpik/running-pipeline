@@ -141,7 +141,7 @@ positions either side of it.
 
 - **Display only.** Nothing in `temp_c`, `watch_daily` or any model reads it.
 - Fetched only for the activities a caller names — `python -m
-  src.coros.long_efforts` (16 races, ~7 requests each, once) — never by
+  src.coros.long_efforts` (33 races, 3-7 requests each, once) — never by
   `ensure`, which is why it has its own folder (`ensure` lists `wx/*.json`).
   Same cached details directory, so no new actions/cache path.
 - Same provisional / final rule as the sidecar. Outside HRRR's domain

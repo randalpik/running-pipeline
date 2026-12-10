@@ -180,7 +180,8 @@ if [[ -d data/profiles/coros/details && -f data/watch_activities.csv ]]; then
   quiet_step "daily_envelopes"       python -m src.coros.daily_envelopes
 fi
 quiet_step "parse_workouts"          python src/parsers/parse_workouts.py "${diag_flag[@]}"
-# Race Paces tab tables (long_effort_*.csv): pace along each long race, the
+# Race Paces tab tables (long_effort_*.csv): pace along each marathon, half
+# marathon and 10K, the
 # watch's distance pinned to the race's course line. After elevation +
 # calibrate_climb (it grade-adjusts with the engine's parameters). The course
 # lines are the reviewed ones tracked in courses/ (see courses/index.csv), so

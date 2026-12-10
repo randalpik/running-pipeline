@@ -40,8 +40,9 @@ marked course with that runner's departures in place.
 
 Public race-day recordings on RideWithGPS (and, for a short stretch where
 every watch failed, a route drawn there), and the repository owner's own
-watch tracks. Two lines (Boston, Nashville 2021) follow street geometry from
-OpenStreetMap (© OpenStreetMap contributors, ODbL). The Seattle 2023 and 2024
+watch tracks. Boston, Nashville 2021 and the half-marathon and 10K lines
+follow street geometry from OpenStreetMap (© OpenStreetMap contributors,
+ODbL). The Seattle 2023 and 2024
 lines also follow the organiser's published route on straight streets. No
 recording is reproduced here: only the pooled line.
 

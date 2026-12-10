@@ -21,3 +21,10 @@
   align-self: flex-end;
   max-height: none;
 }
+/* The distance switch (#le-class, the shared .rp-toggle-bar) sits where the
+   Annual tab's does — top: 56px, set inline — and the rail starts below it,
+   as Annual's legend does. Mobile: the switch rides the title bar and the
+   rail rises under it (Annual's 50px). */
+#le-rail.le-under-switch { top: 110px; }
+html.rp-mobile #le-class { top: 0 !important; }
+html.rp-mobile #le-rail.le-under-switch { top: 50px; }

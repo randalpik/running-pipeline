@@ -1,10 +1,19 @@
 event,years,file,total_m,built_from
 Berlin Marathon,2023,berlin-marathon-2023.csv,42193.4,2023-09-24
+Bolder Boulder,2024-2025,bolder-boulder-2024-2025.csv,10000.0,2024-05-27
 Boston Marathon,,boston-marathon.csv,42193.7,pooled 2021-10-11..2026-04-20
+Boulderthon,2023,boulderthon-2023.csv,21097.1,2023-10-08
 California International Marathon,2026,california-international-marathon-2026.csv,42194.4,2026-12-06
 Chicago Marathon,2025,chicago-marathon-2025.csv,42194.7,2025-10-12
+Craft Classic,2022-2024,craft-classic-2022-2024.csv,21097.6,2024-07-28
 Nashville Marathon,2022,nashville-marathon-2022.csv,42193.1,2022-11-12
 Nashville Rock 'n' Roll Marathon,2021,nashville-rock-n-roll-marathon-2021.csv,42194.8,2021-11-20
+North Shore Classic,2026,north-shore-classic-2026.csv,21097.6,2026-05-31
+Run Mag Mile,2025,run-mag-mile-2025.csv,9998.9,2025-09-06
+Seattle Half Marathon,2026,seattle-half-marathon-2026.csv,21095.3,2026-11-29
 Seattle Marathon,2023,seattle-marathon-2023.csv,42193.7,2023-11-26
 Seattle Marathon,2024,seattle-marathon-2024.csv,42194.1,2024-12-01
 Seattle Marathon,2025,seattle-marathon-2025.csv,42193.8,2025-11-30
+Snohomish River Run,2026,snohomish-river-run-2026.csv,21096.6,2026-10-11
+Soldier Field 10,2026,soldier-field-10-2026.csv,9999.8,2026-05-23
+The Middle Half,2022,the-middle-half-2022.csv,21096.8,2022-10-08

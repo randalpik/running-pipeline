@@ -1,8 +1,11 @@
-"""Race Paces tab — pace along every unbroken 18+ mile race.
+"""Race Paces tab — pace along every marathon, half marathon and 10K.
 
-One line per race run without a button pause, superimposed on a shared mile
-axis, to look at how and when pace fades late in a marathon. Two views of the
-same races: MILE SPLITS (default; lines only, no markers — the mile gridlines
+One line per race the watch recorded, superimposed on a shared mile
+axis, to look at how and when pace fades late in a race. THREE PLOTS under
+one switch, top right (the Annual tab's pill switch, ``widgets.toggle_bar``):
+Marathon, Half marathon, 10K (Max, Dec 2026) — each with its own races, axes,
+legend and colour shading; a distance with no race has no button, and a page
+with one distance has no switch. Two views of the same races: MILE SPLITS (default; lines only, no markers — the mile gridlines
 mark the miles and a dip in pace shows a walk) and the CONTINUOUS curve —
 running pace smoothed over a few minutes, each running segment on its own,
 with every walk or stop (slower than twice the race's own average pace) drawn
@@ -46,9 +49,9 @@ point (mile, pace, flat-equivalent, climb, temperature, walking) and the
 race's distance and result — no provenance notes.
 
 The tab is "Race Paces" (slug ``race_paces``, after Race Distances): the
-general name is deliberate — Max means to extend it to half marathons and
-shorter road races where a course can be found (Dec 2026), which is also what
-will give a profile without marathons the tab. With no tables, or no
+general name is deliberate — it holds half marathons and 10Ks as well as
+marathons (Dec 2026), which is also what will give a profile without
+marathons the tab. With no tables, or no
 qualifying race, nothing is written and a stale page is removed, so the shell
 hides the tab. Reference: docs/race-paces-reference.md.
 
@@ -63,7 +66,8 @@ import plotly.graph_objects as go
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from src.coros.long_efforts import OUT as SPLITS, OUT_CURVE, OUT_WALKS
+from src.coros.long_efforts import (OUT as SPLITS, OUT_CURVE, OUT_WALKS,
+                                    CLASSES)
 from src.plotting import widgets
 from src.plotting import (render_plot, CursorTooltip, apply_default_layout,
                           right_margin_for_anchored_box, nice_time_ticks,
@@ -86,10 +90,6 @@ RAIL_WIDTH = 320
 # The controls box is only as wide as its own controls need (the view switch,
 # the labelled dropdown) and sits at the rail's right edge.
 CONTROLS_WIDTH = 220
-# The continuous curve's fast end: the view starts at this percentile
-# of the curve instead of its minimum, so one race's fastest few seconds do
-# not set the scale for all of them.
-CURVE_FLOOR_PCT = 0.5
 LINE_WIDTH = 1.6
 # The hovered race: its line this much (px) wider, so its colour carries, and
 # a white outline this much either side of that.
@@ -101,6 +101,11 @@ HALO_PX = 1.0
 COLOR_ORDER = ['recency', 'location', 'temp']
 COLOR_DEFAULT = 'location'
 TEMP_STEP_C = 0.5
+# The distance switch: ``long_efforts.CLASSES`` in order, labelled. The page
+# opens on the first one that has a race.
+CLASS_LABEL = {'marathon': 'Marathon', 'half': 'Half marathon', '10k': '10K'}
+# The curve view's x-axis runs this share of the longest race past its end.
+CURVE_PAD = 0.0075
 
 
 def _events(splits):
@@ -166,9 +171,17 @@ def _city_order(events):
     return sorted(count, key=lambda c: (-count[c], first[c]))
 
 
-def _color_payload(events, curve):
+def _class(meta):
+    return meta['race_class']
+
+
+def _color_payload(events, curve, default):
     """(per-event colour dicts, the ``__PLOT_COLOR_BY`` payload the shared
-    strip reads, the temperature lookup the plot's JS colours lines with)."""
+    strip reads, the temperature lookup the plot's JS colours lines with,
+    each distance's recency strip ticks). Recency and the location shade are
+    read WITHIN a distance — each plot's latest race is its brightest; the
+    strip ships with ``default``'s dates and plot_long_efforts.js swaps them
+    with the distance. Temperature is one scale for all."""
     dates = [pd.Timestamp(m['date']) for m, _g in events]
     cities = city_colors()
     gold = rgb_to_hex(RECENCY_GOLD_BRIGHT)
@@ -181,13 +194,17 @@ def _color_payload(events, curve):
 
     per_event = []
     for (meta, _g), d in zip(events, dates):
-        # Recency: over all the races. Location: within the city's own races,
-        # so every city's latest race is the city's colour itself (a city with
-        # one race is simply that colour) and its earlier ones darker.
-        own = [x for (m, _), x in zip(events, dates) if _city(m) == _city(meta)]
+        # Recency: over the distance's races. Location: within the city's own
+        # races at that distance, so every city's latest race is the city's
+        # colour itself (a city with one race is simply that colour) and its
+        # earlier ones darker.
+        peers = [(m, x) for (m, _), x in zip(events, dates)
+                 if _class(m) == _class(meta)]
+        own = [x for m, x in peers if _city(m) == _city(meta)]
         _label, hue = cities.get(meta['city'], (None, rgb_to_hex(NO_DATA_GRAY)))
-        per_event.append({'recency': recency_shade(gold, frac(d, dates)),
-                          'location': recency_shade(hue, frac(d, own))})
+        per_event.append({
+            'recency': recency_shade(gold, frac(d, [x for _m, x in peers])),
+            'location': recency_shade(hue, frac(d, own))})
 
     # Temperature: one colour per TEMP_STEP_C over the range these races span.
     temps = np.concatenate([curve['temp_c'].to_numpy(float),
@@ -203,6 +220,11 @@ def _color_payload(events, curve):
               'nodata': rgb_to_hex(NO_DATA_GRAY)}
 
     fmt = '%b %Y'
+    ticks = {}
+    for (meta, _g), d in zip(events, dates):
+        ticks.setdefault(_class(meta), []).append(d)
+    ticks = {k: [(0.0, min(v).strftime(fmt)), (1.0, max(v).strftime(fmt))]
+             for k, v in ticks.items()}
     stops = np.linspace(0.0, 1.0, 9)
     strip = {
         'default': COLOR_DEFAULT, 'order': COLOR_ORDER,
@@ -211,8 +233,7 @@ def _color_payload(events, curve):
                 label='Recency', title='Recency',
                 gradient=css_gradient([(float(f), recency_shade(gold, f))
                                        for f in stops]),
-                ticks=[(0.0, min(dates).strftime(fmt)),
-                       (1.0, max(dates).strftime(fmt))], colors=[]),
+                ticks=ticks[default], colors=[]),
             # Categorical, and the legend names the cities: no strip.
             'location': dict(
                 label='Location', title='Location', gradient='none',
@@ -223,51 +244,60 @@ def _color_payload(events, curve):
                 ticks=[(0.0, '−10'), (1.0, '40')], colors=[]),
         },
     }
-    return per_event, strip, lookup
+    return per_event, strip, lookup, ticks
 
 
-def _legend(events, colors):
-    """The legend in both arrangements — by city for Location, by date for
-    the rest; plot_long_efforts.js shows the one the colour mode calls for
-    and recolours the boxes. A row's ``data-trace-idx`` is its race's line:
-    trace 2·i, the traces being added as (line, walks) pairs."""
+def _legend(events, colors, classes, default):
+    """The legend of every distance in both arrangements — by city for
+    Location, by date for the rest; plot_long_efforts.js shows the one the
+    distance switch and the colour mode call for (``data-leclass`` /
+    ``data-lelegend``) and recolours the boxes. A row's ``data-trace-idx`` is
+    its race's line: trace 2·i, the traces being added as (line, walks)
+    pairs."""
     def row(i):
         meta = events[i][0]
         return 2 * i, meta['date'], f'  ·  {_title(meta)}'
 
-    hide = '' if COLOR_DEFAULT == 'location' else ' style="display:none"'
-    by_city, singles = [], ''
-    for city in _city_order(events):
-        own = [i for i, (m, _g) in enumerate(events) if _city(m) == city]
-        if len(own) == 1:
-            # A city's only race is a plain row, no city title: the room goes
-            # to the event's full name (Max, Dec 2026). These cities sort
-            # last, so their rows form one block.
-            ti, name, meta = row(own[0])
-            singles += widgets.legend_item(ti, colors[own[0]]['location'],
-                                           name, meta, chevron=None)
-            continue
-        rows = ''
-        for i in own:
+    body = ''
+    for cls in classes:
+        mine = [i for i, (m, _g) in enumerate(events) if _class(m) == cls]
+
+        def part(kind):
+            on = cls == default and (COLOR_DEFAULT == 'location') == (
+                kind == 'location')
+            return (f'data-lelegend="{kind}" data-leclass="{cls}"'
+                    + ('' if on else ' style="display:none"'))
+
+        by_city, singles = [], ''
+        for city in _city_order([events[i] for i in mine]):
+            own = [i for i in mine if _city(events[i][0]) == city]
+            if len(own) == 1:
+                # A city's only race is a plain row, no city title: the room
+                # goes to the event's full name (Max, Dec 2026). These cities
+                # sort last, so their rows form one block.
+                ti, name, meta = row(own[0])
+                singles += widgets.legend_item(ti, colors[own[0]]['location'],
+                                               name, meta, chevron=None)
+                continue
+            rows = ''
+            for i in own:
+                ti, name, meta = row(i)
+                rows += widgets.legend_item(ti, colors[i]['location'], name,
+                                            meta, grouped=True, chevron=None)
+            by_city.append(widgets.legend_group(
+                city, city, f'{len(own)} races', rows,
+                attrs=part('location')))
+        if singles:
+            by_city.append(widgets.legend_block(singles,
+                                                attrs=part('location')))
+        flat = ''
+        for i in mine:
             ti, name, meta = row(i)
-            rows += widgets.legend_item(ti, colors[i]['location'], name, meta,
-                                        grouped=True, chevron=None)
-        by_city.append(widgets.legend_group(
-            city, city, f'{len(own)} races', rows,
-            attrs='data-lelegend="location"' + hide))
-    if singles:
-        by_city.append(widgets.legend_block(
-            singles, attrs='data-lelegend="location"' + hide))
-    flat = ''
-    for i in range(len(events)):
-        ti, name, meta = row(i)
-        flat += widgets.legend_item(ti, colors[i]['recency'], name, meta,
-                                    chevron=None)
-    attrs = 'data-lelegend="date"'
-    if COLOR_DEFAULT == 'location':
-        attrs += ' style="display:none"'
-    return widgets.legend_tree(
-        'le-legend', ''.join(by_city) + widgets.legend_block(flat, attrs=attrs))
+            flat += widgets.legend_item(ti, colors[i]['recency'], name, meta,
+                                        chevron=None)
+        body += ''.join(by_city) + widgets.legend_block(flat,
+                                                        attrs=part('date'))
+    return widgets.legend_tree('le-legend', body)
 
 
 def main():
@@ -283,6 +313,8 @@ def main():
     splits['event'] = splits['event'].fillna('')
     splits['location'] = splits['location'].fillna('')
     splits['city'] = splits['city'].fillna('')
+    if 'race_class' not in splits:      # a table from before the switch
+        splits['race_class'] = CLASSES[0]
     curve = pd.read_csv(OUT_CURVE, dtype=ids)
     walks = pd.read_csv(OUT_WALKS, dtype=ids)
     events = _events(splits)
@@ -291,7 +323,10 @@ def main():
         print('[race_paces] no qualifying races — no page written')
         return
 
-    colors, strip, temp_lookup = _color_payload(events, curve)
+    classes = [c for c in CLASSES
+               if any(_class(m) == c for m, _g in events)]
+    default = classes[0]
+    colors, strip, temp_lookup, ticks = _color_payload(events, curve, default)
 
     fig = go.Figure()
     payload = []
@@ -300,13 +335,16 @@ def main():
         # re-colours on a dropdown change.
         color = colors[i][COLOR_DEFAULT]
         city = _city(meta)
+        first = _class(meta) == default
         walk = g['walk_s'].to_numpy(dtype=float)
         key = (curve['date'] == meta['date']) & (curve['label_id'] == meta['label_id'])
         c = curve[key].sort_values('mi')
         cw = c['walk'].to_numpy(dtype=bool)
         fig.add_trace(go.Scatter(
-            x=g['mile'].tolist(),
-            y=(g['pace_s'] / 60.0).round(4).tolist(),
+            # Only the distance the page opens on is drawn; the script fills
+            # the others in when the switch asks for them.
+            x=g['mile'].tolist() if first else [],
+            y=(g['pace_s'] / 60.0).round(4).tolist() if first else [],
             mode='lines',
             name=f"{meta['date']} · {_title(meta)}",
             line=dict(color=color, width=LINE_WIDTH),
@@ -323,6 +361,7 @@ def main():
         payload.append({
             'title': _title(meta),
             'date': meta['date'],
+            'cls': _class(meta),
             'city': city,
             # The result as entered, to the decimals it was entered with.
             'time': sec_to_mss_prec(meta['time_s'], meta['time_dec']),
@@ -350,24 +389,36 @@ def main():
             'cflat': _bridged(c['flat_pace_s'], cw).round(2).tolist(),
             'cwalk': cw.astype(int).tolist(),
         })
-    # One y-range per view, enclosing everything it draws — BOTH the
-    # measured and the flat-equivalent values, so the Normalize toggle never
-    # pushes a point off-axis. The curve's is its running cells: a walk's
-    # bridge never leaves the range of the running it joins.
-    mile_both = np.concatenate([splits['pace_s'].to_numpy(float),
-                                splits['flat_pace_s'].to_numpy(float)])
-    running = curve[curve['walk'] == 0]
-    curve_both = np.concatenate([running['pace_s'].to_numpy(float),
-                                 running['flat_pace_s'].to_numpy(float)])
-    axis = {
-        'mile': _axis(float(mile_both.min()), float(mile_both.max())),
-        'curve': _axis(float(np.percentile(curve_both, CURVE_FLOOR_PCT)),
-                       float(curve_both.max())),
-    }
-    n_miles = int(splits['mile'].max())
-    x_range = {'mile': [0.5, n_miles + 0.5],
-               'curve': [0.0, float(curve['mi'].max()) + 0.2]}
-    focus = axis['mile']
+    # Per distance: one y-range per view, enclosing everything it draws —
+    # BOTH the measured and the flat-equivalent values, so the Normalize
+    # toggle never pushes a point off-axis. The curve's is its running cells,
+    # all of them (until 2026-12-09 the fastest 0.5% were left off the top,
+    # which hid up to 0.8 mi of a fast start): a walk's bridge never leaves
+    # the range of the running it joins.
+    per_class = {}
+    for cls in classes:
+        own = splits[splits['race_class'] == cls]
+        keys = own[['date', 'label_id']].drop_duplicates()
+        crv = curve.merge(keys, on=['date', 'label_id'])
+        mile_both = np.concatenate([own['pace_s'].to_numpy(float),
+                                    own['flat_pace_s'].to_numpy(float)])
+        running = crv[crv['walk'] == 0]
+        curve_both = np.concatenate([running['pace_s'].to_numpy(float),
+                                     running['flat_pace_s'].to_numpy(float)])
+        far = float(crv['mi'].max())
+        per_class[cls] = {
+            'label': CLASS_LABEL[cls],
+            'axis': {
+                'mile': _axis(float(mile_both.min()), float(mile_both.max())),
+                'curve': _axis(float(curve_both.min()),
+                               float(curve_both.max()))},
+            'xrange': {'mile': [0.5, int(own['mile'].max()) + 0.5],
+                       'curve': [0.0, round(far * (1.0 + CURVE_PAD), 2)]},
+            # The recency strip's end labels.
+            'ticks': ticks[cls],
+        }
+    x_range = per_class[default]['xrange']
+    focus = per_class[default]['axis']['mile']
 
     apply_default_layout(
         fig,
@@ -406,15 +457,27 @@ def main():
         ),
         compact=True, anchor='', width_px=CONTROLS_WIDTH,
     )
+    # The distance switch: the Annual tab's pill bar, in the same place
+    # (under the title bar; the rail starts below it). None for one distance.
+    switch, rail_class = '', ''
+    if len(classes) > 1:
+        switch = widgets.toggle_bar(
+            'le-class', [(c, CLASS_LABEL[c]) for c in classes],
+            default_id=default,
+        ).replace('class="rp-toggle-bar"',
+                  'class="rp-toggle-bar" style="top: 56px"') + '\n'
+        rail_class = ' class="le-under-switch"'
     overlay_html = (
         widgets.js_globals({
             'COLOR_BY': strip,
-            'LE': {'events': payload, 'axis': axis, 'xrange': x_range,
+            'LE': {'events': payload, 'classes': per_class, 'klass': default,
                    'style': {'width': LINE_WIDTH, 'lift': LIFT_PX,
                              'halo': HALO_PX},
                    'color': {'default': COLOR_DEFAULT, 'temp': temp_lookup}},
         })
-        + f'\n<div id="le-rail" style="width: {RAIL_WIDTH}px">\n' + _legend(events, colors) + '\n'
+        + '\n' + switch
+        + f'<div id="le-rail"{rail_class} style="width: {RAIL_WIDTH}px">\n'
+        + _legend(events, colors, classes, default) + '\n'
         + controls + '\n</div>')
 
     render_plot(
@@ -422,7 +485,7 @@ def main():
         title_slug='race_paces',
         page_title='Race Paces',
         title='Race pace over time',
-        subtitle='Long races with pace data, compared per mile',
+        subtitle='Races with pace data, compared per mile',
         # The scaffold supplies the tooltip box; the hit-test and its content
         # live in plot_long_efforts.js (window.__TT_HIT_TEST).
         cursor_tooltip=CursorTooltip(spike=False),
@@ -432,7 +495,10 @@ def main():
         overlay_js_files=[color_by.SCAFFOLD_JS, _JS],
         extra_head_css_files=[_CSS],
     )
-    print(f'Wrote {OUT_HTML}  ({len(events)} races, '
+    count = ', '.join(
+        f"{sum(_class(m) == c for m, _g in events)} {CLASS_LABEL[c].lower()}"
+        for c in classes)
+    print(f'Wrote {OUT_HTML}  ({len(events)} races: {count}; '
           f'{int((walks.groupby("date").size() > 0).sum())} with walks)')
 
 

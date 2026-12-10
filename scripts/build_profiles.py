@@ -222,6 +222,19 @@ def build_coros_data(profile, env, *, rebuild, fit=False):
              env, f"{profile.id}: elevation")
     else:
         print(f"[{profile.id}] elevation: no details cache — skipped")
+    # Race Paces tab tables (long_effort_*.csv), as run_pipeline.sh's
+    # race_paces step builds them for the Drive profile: after elevation, on
+    # the reviewed course lines tracked in courses/ (a line is filed by race,
+    # not by runner, so a race both runners ran shares one). It may fetch the
+    # hourly temperature along a NEW race once (Open-Meteo, cached beside the
+    # details cache). A profile with no such race writes nothing, and the tab
+    # stays hidden.
+    if (data_dir / "details").exists() and (data_dir / "elevation_hills.csv").exists():
+        _run(["python", "-m", "src.coros.long_efforts"],
+             env, f"{profile.id}: race_paces")
+    else:
+        print(f"[{profile.id}] race_paces: no details cache or elevation "
+              f"backfill — skipped")
 
 
 def _render_time_literals(races):

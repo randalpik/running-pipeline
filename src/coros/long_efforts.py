@@ -1,20 +1,52 @@
-"""Mile splits of every long unbroken race — the marathon-durability corpus.
+"""Mile splits of every recorded marathon, half marathon and 10K — the tables
+behind the Race Paces tab (first built as the marathon-durability corpus).
 
-An EFFORT is a stretch of ``MIN_MILES`` or more miles from the start of a
-logged race's watch activity, with no button pause in it.
+An EFFORT is a logged race's watch activity, whole, on the watch's ACTIVITY
+CLOCK (Max, 2026-12-09: "Mid-race pauses should be ignored, and this
+tracking should use activity time"): a button pause is taken out of the
+clock (``_activity_clock``) and breaks nothing. Before that a race counted
+only as an unbroken stretch from the gun of 18+ miles, and one accidental
+1 s press 20 minutes into a half marathon dropped the race.
 
-RACES ONLY. Long runs were in the first cut and came out (Max, Dec 2026): a
-long run that fades the way a race does has historically ended in a stopped
-watch and a recovery, which disqualifies it here, so the long runs that do
-qualify are the ones that did not fade — they add caveats to an otherwise
-consistent marathon dataset, not information.
+THE EXCEPTION IS A TIME TRIAL (event name holding ``TIME_TRIAL``; Max,
+2026-12-09: "A time trial's logged time is the watch's, so pauses do make it
+invalid. Anything labeled time trial with any pause should not be on the
+graph"): a race's result is the official clock, which runs through a pause;
+a time trial's is the timer, so a pause there is time off the record. The
+2023-11-02 marathon time trial (seven pauses, 27 minutes) is out by it.
 
-* Only BUTTON pauses break a stretch. Standing still while the watch runs does
-  not: that is either a real stop (a bonk — the thing this corpus exists to
-  capture) or a GPS anomaly (tunnels, downtown canyons), and in both cases the
-  elapsed time belongs to the mile it happened in.
-* A stretch counts from the race's start. One that only begins after a
-  button pause is not an effort.
+THREE CLASSES (``race_class``; Max, Dec 2026 — the page shows each as its
+own plot): ``marathon``, any race of ``MIN_MILES`` or more (every one so far
+is a marathon); ``half`` and ``10k``, the two distances
+``course_lines.SHORT_RACES_M`` builds lines for, on the road or the track.
+Nothing else differs between them: one walk rule, one smoothing, one
+pace-range rule, one grade engine.
+
+A RACE ON THE TRACK (surface ``Track``; Max, 2026-12-09: "their track should
+be treated as regular 400m loops, with the race itself providing the
+repetition required to lock it") takes its distance from its own laps
+(``_track_laps``): the fixes repeat one closed loop, the loop is read off
+them, and every fix is ``TRACK_LAP_M`` times the laps run since the first
+fix — whatever mode the watch was in (Track mode, sport 103, draws the fixes
+on an oval of its own; run mode leaves them raw). It is flat: no vertical,
+no hills, flat-equivalent pace = pace, and none of the elevation backfill or
+the GPS gate is asked for. Measured on the four Shoreline 10,000 m
+(2021-24): the recordings cover 24.94 / 25.04 / 24.98 / 25.00 laps from
+first fix to last (25.04: the watch was stopped 5 s late); in Track mode the
+lap times agree with the watch's own to 0.1 s from lap 3 on (its distance
+runs ~20 m ahead in the first lap); in run mode (2022) the watch's own
+distance was 405 m a lap, 1.4% long. Two things to read the ends by: the
+fixes lag at a standing start (they take ~10 s to reach running speed), and
+Track mode moves its last fix ~15 m on to the finish line in one second.
+
+RACES ONLY. Long runs were in the first cut and came out (Max, Dec 2026):
+they add caveats to an otherwise consistent race dataset, not information.
+
+* The clock is activity time: what the watch's timer showed. Paused seconds
+  do not exist on it. Standing still while the
+  watch RUNS is on the clock: that is either a real stop (a bonk — the thing
+  this corpus exists to capture) or a GPS anomaly (tunnels, downtown
+  canyons), and in both cases the time belongs to the mile it happened in.
 * Validity is inherited, never re-decided: the day must be one the elevation
   backfill actually measured (not a failure-memo stub) and must pass the
   distance GPS gate (``long_runs.gps_ok`` / ``gps_recovered`` — a late first
@@ -39,8 +71,8 @@ distance, plus or minus any real departure from the marked course (Seattle
 2024's wrong turn) — and ``dist_adj_pct`` what the watch's own total missed
 it by.
 
-A race with no public recording to build a line from (Boulderthon, the time
-trials) falls back to the watch: its whole recorded distance is scaled onto
+A race with no public recording to build a line from (Boulderthon 2024, the
+time trials, Tom King 2023, Honeywagon 2024) falls back to the watch: its whole recorded distance is scaled onto
 the official figure by one factor — i.e. its error is assumed to accrue
 evenly along the run — after the GPS blackouts below are bridged. The
 blackout machinery serves only these races.
@@ -145,10 +177,13 @@ a blackout are often degraded too) BEFORE the race is scaled to its official dis
 back where it was lost instead of being smeared over every mile. Requiring
 running fixes on both sides is what keeps this from ever erasing a walk.
 
-Writes ``data/long_effort_splits.csv`` (one row per effort-mile),
+Writes ``long_effort_splits.csv`` (one row per effort-mile),
 ``long_effort_curve.csv`` (the curve) and ``long_effort_walks.csv`` (one row
-per walk). Local, investigation-stage artifacts: not part of run_pipeline.sh
-or the CI cache.
+per walk) into the data folder of the profile being built (``DATA_DIR``):
+run_pipeline.sh's ``race_paces`` step for the hand-log profile,
+``build_profiles.build_coros_data`` for a watch profile. Everything about the
+runner — races, watch cache, departures from a course — is that profile's
+(``_profile``); the course lines are shared.
 
     python -m src.coros.long_efforts
 """
@@ -163,20 +198,37 @@ from src.coros import course_lines as CL
 from src.coros import dem_elevation as DEM
 from src.coros import elevation as E
 from src.coros import long_runs as LR
+from src.coros import mappings as M
 from src.coros import weather_hrrr as WX
-from src.coros.build_current_log import strip_paused
+from src.coros.build_current_log import Activity, strip_paused
 from src.coros.daily_envelopes import ELEV_SPORTS
-from src.profiles import get_profile
 from src.shared.elevation_cost import engine_params, hill_cost_frac
 from src.shared.paths import DATA_DIR
 from src.shared.units import FT_PER_M, METERS_PER_MILE as MI
 
 MIN_MILES = 18.0
-# A stretch must begin within this of the race's first sample.
-START_TOL_MI = 0.05
+# The race classes the page shows as separate plots (Max, Dec 2026). A
+# marathon is any race of MIN_MILES or more (every one so far is a
+# marathon); half marathons and 10Ks are the distances ``course_lines``
+# builds lines for, off the track.
+CLASSES = ('marathon', 'half', '10k')
+SHORT_CLASS = dict(zip(CL.SHORT_RACES_M, ('10k', 'half')))
 OUT = DATA_DIR / 'long_effort_splits.csv'
 OUT_CURVE = DATA_DIR / 'long_effort_curve.csv'
 OUT_WALKS = DATA_DIR / 'long_effort_walks.csv'
+
+# The event label of a time trial (matched anywhere in the name, any case —
+# as the Dashboard does).
+TIME_TRIAL = 'time trial'
+
+# A race on the track (module docstring): one lap, and the mean loop the
+# laps are locked to — angle bins about its centre, and how many bins either
+# side its radius is averaged over (run-mode GPS scatter otherwise draws a
+# jagged loop; settings from 180 bins to 720 move no fix more than 1.1 m).
+TRACK_LAP_M = 400.0
+TRACK_BINS = 360
+TRACK_SMOOTH_BINS = 5
+TRACK_MIN_FIXES = 60
 
 # The continuous curve and the walk rule (module docstring).
 SMOOTH_S = 60
@@ -222,15 +274,135 @@ RANGE_GROW_S = 120          # a fast stretch alone is widened up to this far
                             # each way to find where its distance came from
 RANGE_PASSES = 3
 
-KEYS = ['date', 'event', 'location', 'label_id', 'logged_mi', 'stated_mi',
-        'course',
-        'dist_adj_pct', 'stretch_mi', 'fused', 'walk_limit_s', 'city',
+KEYS = ['date', 'event', 'race_class', 'location', 'label_id', 'logged_mi',
+        'stated_mi', 'course',
+        'dist_adj_pct', 'fused', 'walk_limit_s', 'city',
         'day_temp_c', 'time_s', 'time_dec']
 COLUMNS = KEYS + ['mile', 'pace_s', 'flat_pace_s', 'cost_frac', 'gain_ft',
                   'loss_ft', 'g_up', 'g_dn', 'walk_s', 'gps_s', 'temp_c']
 CURVE_COLUMNS = ['date', 'label_id', 'mi', 'pace_s', 'flat_pace_s', 'walk',
                  'gps', 'temp_c']
 WALK_COLUMNS = ['date', 'label_id', 'start_mi', 'end_mi', 'dur_s']
+
+
+def race_class(distance_m, surface=None):
+    """'marathon' / 'half' / '10k', or None for a race the tables do not
+    take: under MIN_MILES and not one of ``course_lines.SHORT_RACES_M``
+    (within its tolerance). ``surface`` no longer matters (a track 10,000 m
+    is a 10K; its distance comes from ``_track_effort``)."""
+    if not distance_m > 0:
+        return None
+    if distance_m >= MIN_MILES * MI:
+        return 'marathon'
+    for m, name in SHORT_CLASS.items():
+        if abs(distance_m - m) <= CL.SHORT_RACE_TOL * m:
+            return name
+    return None
+
+
+def _activity_clock(rec):
+    """``rec`` (already ``strip_paused``) on the watch's ACTIVITY clock: each
+    sample's timestamp moved back by the paused time before it, so a button
+    pause leaves no hole in the clock, and the pause list emptied. The copy
+    remembers where the pauses sat (``_pause_at``, activity-clock s) and how
+    long they were (``_pause_s``) for ``_wall_clock``; a record without
+    pauses is returned as it is."""
+    windows = sorted((p[0], p[1]) for p in rec.get('pauses') or []
+                     if p[0] is not None and p[1] is not None and p[1] > p[0])
+    if not windows or not rec.get('freq'):
+        return rec
+    ends = np.array([w[1] for w in windows], float)
+    gone = np.concatenate(([0.0], np.cumsum([w[1] - w[0] for w in windows])))
+    new = dict(rec)
+    new['freq'] = [
+        f if f[0] is None else
+        [f[0] - gone[int(np.searchsorted(ends, f[0], side='left'))]]
+        + list(f[1:])
+        for f in rec['freq']]
+    new['pauses'] = []
+    new['_pause_at'] = [(w[0] - g) / 100.0 for w, g in zip(windows, gone)]
+    new['_pause_s'] = [(w[1] - w[0]) / 100.0 for w in windows]
+    return new
+
+
+def _wall_clock(rec, clock_s):
+    """Activity-clock times (s, epoch-based) of ``rec`` back on the wall
+    clock: the paused time before each put back."""
+    clock_s = np.asarray(clock_s, float)
+    at = np.asarray(rec.get('_pause_at') or [], float)
+    if not len(at):
+        return clock_s
+    gone = np.concatenate(([0.0], np.cumsum(rec['_pause_s'])))
+    return clock_s + gone[np.searchsorted(at, clock_s, side='left')]
+
+
+def _track_laps(x, y):
+    """Laps run since the first fix, per fix, on a track (x, y in metres).
+
+    The race is its own survey (Max, 2026-12-09): the laps repeat one closed
+    loop, so the loop is read off the fixes themselves and each fix's place
+    on it is its share of a lap. The angle about the loop's centre counts
+    the laps (unwrapped; a lane-wide error cannot move it); the MEAN LOOP —
+    the median radius in each of ``TRACK_BINS`` angle bins, averaged over
+    ``TRACK_SMOOTH_BINS`` either side — turns an angle into arc length
+    along the loop, as a share of the whole. Nothing about the track's
+    shape or size is assumed beyond its being one loop."""
+    cx = (np.percentile(x, 1) + np.percentile(x, 99)) / 2.0
+    cy = (np.percentile(y, 1) + np.percentile(y, 99)) / 2.0
+    th = np.arctan2(y - cy, x - cx)
+    r = np.hypot(x - cx, y - cy)
+    un = np.unwrap(th)
+    if un[-1] < un[0]:
+        th, un = -th, -un
+    edges = np.linspace(-np.pi, np.pi, TRACK_BINS + 1)
+    mid = (edges[:-1] + edges[1:]) / 2.0
+    b = np.clip(np.digitize(th, edges) - 1, 0, TRACK_BINS - 1)
+    rad = np.array([np.median(r[b == j]) if (b == j).any() else np.nan
+                    for j in range(TRACK_BINS)])
+    ok = np.isfinite(rad)
+    if ok.sum() < TRACK_BINS // 2:
+        return None
+    rad = np.interp(mid, mid[ok], rad[ok], period=2.0 * np.pi)
+    n = TRACK_SMOOTH_BINS
+    rad = np.convolve(np.concatenate((rad[-n:], rad, rad[:n])),
+                      np.ones(2 * n + 1) / (2 * n + 1), 'valid')
+    re = np.interp(edges, mid, rad, period=2.0 * np.pi)
+    arc = np.concatenate(([0.0], np.cumsum(np.hypot(
+        np.diff(re * np.cos(edges)), np.diff(re * np.sin(edges))))))
+    turns = np.floor((un + np.pi) / (2.0 * np.pi))
+    laps = turns + np.interp(un - 2.0 * np.pi * turns, edges, arc / arc[-1])
+    return np.maximum.accumulate(laps - laps[0])
+
+
+def _track_effort(rec, distance_m):
+    """A track race's stream: (clock s from the activity's first sample,
+    distance m, clock0) — distance = ``TRACK_LAP_M`` per lap of the locked
+    loop, counted from the first fix (the start line: the fixes begin at a
+    standstill there) and ending at the race's distance (a watch stopped
+    late runs on round the track). The first sample is the gun, as for every
+    race here, so the seconds before the first fix are on the clock. None
+    when there is too little to lock."""
+    rows = [f for f in rec.get('freq') or []
+            if len(f) >= 5 and f[0] is not None and (f[3] or 0) != 0
+            and (f[4] or 0) != 0]
+    first = next((f[0] for f in rec.get('freq') or [] if f[0] is not None),
+                 None)
+    if len(rows) < TRACK_MIN_FIXES or first is None:
+        return None
+    clock0 = first / 100.0
+    t = np.array([f[0] / 100.0 - clock0 for f in rows])
+    lat = np.array([f[3] / 1e7 for f in rows])
+    lon = np.array([f[4] / 1e7 for f in rows])
+    lat0 = float(np.median(lat))
+    x = (lon - np.median(lon)) * 111320.0 * np.cos(np.radians(lat0))
+    y = (lat - lat0) * 110540.0
+    laps = _track_laps(x, y)
+    if laps is None or not laps[-1] > 0:
+        return None
+    d = np.minimum(TRACK_LAP_M * laps, distance_m)
+    if t[0] > 0:
+        t, d = np.concatenate(([0.0], t)), np.concatenate(([0.0], d))
+    return t, d, clock0
 
 
 def _race_rec(recs, off_m):
@@ -250,8 +422,7 @@ def _race_rec(recs, off_m):
 
 def _day_stream(recs, dem_cache):
     """The backfill's substrate for one day's measured activities: the
-    stitched (t_s, raw_dist_m, fused_alt_m) points, each activity's
-    button-pause start times on that stitched clock, and the LEAD samples.
+    stitched (t_s, raw_dist_m, fused_alt_m) points and the LEAD samples.
 
     The barometer needs a few seconds to report, so every activity opens with
     samples that carry distance but no altitude; ``alt_points`` (and so the
@@ -261,7 +432,7 @@ def _day_stream(recs, dem_cache):
     stitched axes for the pace stream alone."""
     profiles = [DEM.activity_dem_profile(r, dem_cache) for r in recs]
     pts, _bounds = E._stitch(recs, profiles)
-    cuts, lead, i0 = [], [], 0
+    lead, i0 = [], 0
     for rec in recs:
         ap = E.alt_points(rec)
         if not ap:
@@ -269,35 +440,13 @@ def _day_stream(recs, dem_cache):
         t0, d0 = ap[0][0], ap[0][1]
         base_t, base_d = pts[i0][0], pts[i0][1]
         prev_end = pts[i0 - 1][0] if i0 else -np.inf
-        cuts += [ps - t0 + base_t for ps, _dur in LR._pauses(rec)]
         head = [(f[0] / 100.0 - t0 + base_t, f[1] / 100.0 - d0 + base_d)
                 for f in rec.get('freq') or []
                 if f[1] is not None and f[0] / 100.0 < t0]
         head = [h for h in head if h[0] > prev_end]
-        if head:
-            if i0:
-                # The seam between activities is a break in its own right;
-                # lead samples must not close the gap that marks it.
-                cuts.append(head[0][0])
-            lead += head
+        lead += head
         i0 += len(ap)
-    return pts, sorted(cuts), lead
-
-
-def _stretches(t, cuts):
-    """[(t_start, t_end)] spans of the stitched clock with no button pause
-    inside. A pause is its listed start time, or — for old-format records and
-    for the seam between stitched activities — a stream gap beyond
-    STREAM_GAP_S. Must see the UNFILTERED stream: dropping the zero-advance
-    samples of a standstill would turn the stop itself into such a gap."""
-    brk = set(np.nonzero(np.diff(t) > E.STREAM_GAP_S)[0] + 1)
-    for c in cuts:
-        j = int(np.searchsorted(t, c, side='left'))
-        if 0 < j < len(t):
-            brk.add(j)
-    edges = [0] + sorted(brk) + [len(t)]
-    return [(float(t[a]), float(t[b - 1]))
-            for a, b in zip(edges, edges[1:]) if b - a >= 2]
+    return pts, lead
 
 
 def _vertical_cumulants(d, a):
@@ -657,9 +806,11 @@ def _union(spans):
     return out
 
 
-def _pin_to_course(course, rec, clock0, t, rawm):
+def _pin_to_course(course, rec, clock0, t, rawm, result_s):
     """``course_lines.pin`` for one race activity: (course distance per
-    stream sample, untrusted spans) or None."""
+    stream sample, untrusted spans, seconds the race had been running at the
+    first sample) or None. ``result_s`` is the race's official time; it runs
+    through the button pauses the activity clock leaves out."""
     rows = [f for f in rec.get('freq') or []
             if len(f) >= 5 and f[1] is not None]
     if len(rows) < 60:
@@ -670,7 +821,8 @@ def _pin_to_course(course, rec, clock0, t, rawm):
     has = lat != 0
     if has.sum() < 60:
         return None
-    return CL.pin(course, t, rawm, tf[has], lat[has], lon[has])
+    return CL.pin(course, t, rawm, tf[has], lat[has], lon[has],
+                  result_s=result_s - float(np.sum(rec.get('_pause_s') or 0.0)))
 
 
 def _effort_curve(ts, ds, cum, hills, params, bad, limit, temp=None):
@@ -787,41 +939,116 @@ def _track_temperature(details, rec, clock0, ts, fetch):
     # The fix nearest each mark on the clock.
     j = np.clip(np.searchsorted(tf, marks), 1, len(tf) - 1)
     j = np.where(marks - tf[j - 1] < tf[j] - marks, j - 1, j)
-    points = [(float(clock0 + m), rows[i][3] / 1e7, rows[i][4] / 1e7)
-              for m, i in zip(marks, j)]
+    # HRRR is asked for the hour it was, not the hour on the timer.
+    points = [(float(w), rows[i][3] / 1e7, rows[i][4] / 1e7)
+              for w, i in zip(_wall_clock(rec, clock0 + marks), j)]
     track = WX.ensure_track(details, rec['_label_id'], points, fetch=fetch)
     grid = np.append(np.arange(ts[0], ts[-1], 60.0), ts[-1])
-    temp = WX.track_temp(track, clock0 + grid)
+    temp = WX.track_temp(track, _wall_clock(rec, clock0 + grid))
     return None if temp is None else (grid, temp)
 
 
+def _meta(day, race, pick, stated_mi, ratio, on_line, fused, limit):
+    """The event-level columns (``KEYS``) of one effort. ``ratio`` is the
+    distance used over the watch's own; ``on_line`` whether it came from a
+    line (a course line, or a track's own loop) and not the scaled watch."""
+    label = (race['event'] if pd.notna(race['event'])
+             and str(race['event']).strip() else None)
+    loc = day.get('display_name')
+    if pd.isna(loc) or not str(loc).strip():
+        loc = day.get('location')
+    return {'date': day['date'],
+            'event': label if label else '',
+            'race_class': race['race_class'],
+            'location': '' if pd.isna(loc) else str(loc),
+            'label_id': pick['_label_id'],
+            'logged_mi': float(day['miles']),
+            'stated_mi': round(stated_mi, 3),
+            'dist_adj_pct': round((ratio - 1.0) * 100.0, 2),
+            'course': int(on_line),
+            'fused': fused,
+            'walk_limit_s': round(limit, 1),
+            'city': ('' if pd.isna(day.get('city_state'))
+                     else str(day.get('city_state'))),
+            'day_temp_c': (float(day['temp_c'])
+                           if pd.notna(day.get('temp_c')) else np.nan),
+            # The race's result as entered (races.csv), and the decimals it
+            # was entered with.
+            'time_s': float(race['time_sec']),
+            'time_dec': (int(race['time_dec'])
+                         if pd.notna(race.get('time_dec')) else 0)}
+
+
+def _profile():
+    """(runner id, watch detail folder) of the profile whose data folder
+    (``DATA_DIR`` — the per-profile build points it) this run reads; the
+    runner is None for a folder that is no dashboard profile's. Max's
+    details are the test profile's cache, as everywhere."""
+    here = DATA_DIR.resolve()
+    for rid, data, details in CL._runners():
+        if data.resolve() == here:
+            return rid, details
+    return None, DATA_DIR / 'details'
+
+
+def _sport(rec):
+    try:
+        return int((rec.get('summary') or {}).get('sportType'))
+    except (TypeError, ValueError):
+        return None
+
+
+def _measured_gate(paths):
+    """The GPS gate's inputs for one day, measured from its run activities
+    exactly as ``watch_daily`` caches them (``long_runs.measure_day``); None
+    when the day has none."""
+    acts = []
+    for path in paths:
+        if not path.exists():
+            continue
+        rec = json.loads(path.read_text())
+        if _sport(rec) in M.RUN_SPORTS:
+            acts.append((strip_paused(rec), Activity(rec)))
+    if not acts:
+        return None
+    return LR.measure_day(sorted(acts, key=lambda a: a[1].start_utc))
+
+
 def iter_efforts(fetch_weather=False):
-    """Yield one dict per effort: ``meta`` (the event-level columns) plus the
-    stream it was cut from — ``ts``/``ds`` (clock s, scaled distance m,
+    """Yield one dict per effort: ``meta`` (the event-level columns) plus
+    its stream — ``ts``/``ds`` (activity-clock s, scaled distance m,
     strictly increasing, blackouts already bridged), ``cum`` (the day's
     vertical cumulants), ``hills`` (on the scaled axis), ``bad`` (the
     bridged blackout spans on the clock) and ``temp`` (the temperature
-    series, or None; ``fetch_weather`` lets a missing one be fetched).
+    series, or None; ``fetch_weather`` lets a missing one be fetched). For
+    the profile whose data folder this run reads (``_profile``).
     ``build`` turns these into the mile rows, the curve and the walks. Yields nothing without a watch cache /
     elevation backfill to build from."""
-    details = get_profile('coros').data_dir / 'details'
+    runner, details = _profile()
     needed = [DATA_DIR / f for f in ('daily.csv', 'races.csv',
-                                     'watch_activities.csv', 'watch_daily.csv',
                                      'elevation_measured.csv',
                                      'elevation_hills.csv')]
-    if not details.exists() or not all(p.exists() for p in needed):
+    if (runner is None or not details.exists()
+            or not all(p.exists() for p in needed)):
         return
+    # date -> the day's watch activity files: from the activity index where
+    # the profile has one, else from the files themselves.
+    days = CL._watch_days(runner)
     daily = pd.read_csv(DATA_DIR / 'daily.csv', parse_dates=['date'])
     daily['date'] = daily['date'].dt.date.astype(str)
-    daily = daily[(daily['run_type'] == 'race')
-                  & (daily['miles'] >= MIN_MILES - 1.0)]
+    daily = daily[daily['run_type'] == 'race']
     races = pd.read_csv(DATA_DIR / 'races.csv', dtype={'date': str})
     races['date'] = races['date'].str[:10]
-    idx = pd.read_csv(DATA_DIR / 'watch_activities.csv',
-                      dtype={'labelId': str, 'date': str})
-    idx = idx[idx['sport_type'].astype(int).isin(ELEV_SPORTS)]
-    wd = pd.read_csv(DATA_DIR / 'watch_daily.csv',
-                     dtype={'date': str}).set_index('date')
+    races['race_class'] = [race_class(float(m), sf) for m, sf in
+                           zip(races['distance_m'], races['surface'])]
+    races = races[races['race_class'].notna()]
+    # The GPS gate's inputs: cached per day on the hand-log profile
+    # (watch_daily.csv); measured from the day's activities where a profile
+    # has no such cache.
+    wd = None
+    if (DATA_DIR / 'watch_daily.csv').exists():
+        wd = pd.read_csv(DATA_DIR / 'watch_daily.csv',
+                         dtype={'date': str}).set_index('date')
     em = pd.read_csv(DATA_DIR / 'elevation_measured.csv', dtype={'date': str})
     # A row is not a measurement: failure-memo stubs carry NaN metrics.
     em = (em[em['elev_gain_ft'].notna() & (em['watch_miles'] > 0)]
@@ -836,31 +1063,45 @@ def iter_efforts(fetch_weather=False):
 
     for _, day in daily.iterrows():
         dte = day['date']
-        if dte not in em.index or dte not in wd.index:
-            continue
-        gate = wd.loc[dte].to_dict()
-        rr = races[(races['date'] == dte)
-                   & (races['distance_m'] >= MIN_MILES * MI)]
+        rr = races[races['date'] == dte]
         if rr.empty:
             continue
         race = rr.iloc[0]
-        # A race with a course line (the stored course for its name and
-        # year) is admitted even when the watch's own GPS gate fails (Boston
-        # 2022's first fix came 640 s in): the line says where the fixes that
-        # did come sit.
-        course = CL.load_course(
-            dte, race['event'] if isinstance(race['event'], str) else '',
-            runner=CL.OWN_RUNNER)
-        if course is None and not (LR.gps_ok(gate) or LR.gps_recovered(gate)):
-            continue
+        # A race on the track needs none of the elevation substrate (it is
+        # flat) and no GPS gate (its laps either lock or they do not), and
+        # may have been recorded in the watch's Track mode.
+        track = race['surface'] == 'Track'
+        if not track:
+            if dte not in em.index:
+                continue
+            if wd is None:
+                gate = _measured_gate(days.get(dte, []))
+            elif dte in wd.index:
+                gate = wd.loc[dte].to_dict()
+            else:
+                gate = None
+            if gate is None:
+                continue
+            # A race with a course line (the stored course for its name and
+            # year) is admitted even when the watch's own GPS gate fails
+            # (Boston 2022's first fix came 640 s in): the line says where
+            # the fixes that did come sit.
+            course = CL.load_course(
+                dte, race['event'] if isinstance(race['event'], str) else '',
+                runner=runner)
+            if course is None and not (LR.gps_ok(gate)
+                                       or LR.gps_recovered(gate)):
+                continue
+        sports = ELEV_SPORTS | {M.SPORT_TRACK_RUN} if track else ELEV_SPORTS
         recs = []
-        for lid in idx.loc[idx['date'] == dte, 'labelId']:
-            path = details / f'{lid}.json'
+        for path in days.get(dte, []):
             if not path.exists():
                 continue
             rec = json.loads(path.read_text())
-            if rec.get('rich') == 2:
-                rec = strip_paused(rec)
+            lid = path.stem
+            if _sport(rec) in sports and rec.get('rich') == 2:
+                # Pauses out of the stream, then out of the clock.
+                rec = _activity_clock(strip_paused(rec))
                 rec['_label_id'] = lid
                 recs.append(rec)
         if not recs:
@@ -868,8 +1109,39 @@ def iter_efforts(fetch_weather=False):
         pick = _race_rec(recs, float(race['distance_m']))
         if pick is None:
             continue
+        # A time trial's result is the watch's timer, so one with any pause
+        # in it is not a continuous effort (Max, 2026-12-09).
+        if (pick.get('_pause_s') and isinstance(race['event'], str)
+                and TIME_TRIAL in race['event'].lower()):
+            continue
+        if track:
+            got = _track_effort(pick, float(race['distance_m']))
+            if got is None:
+                continue
+            t, d, clock0 = got
+            limit = _walk_limit(t, d, float(d[-1] - d[0]) / MI)
+            if limit is None:
+                continue
+            keep = np.concatenate(([True], np.diff(d) > 0))
+            t, d = t[keep], d[keep]
+            if len(t) < 2:
+                continue
+            watch_m = max(p[0] for p in DEM.track_points(pick))
+            # Flat: no vertical, no hills — the flat-equivalent pace is the
+            # pace.
+            yield {'meta': _meta(day, race, pick,
+                                 float(race['distance_m']) / MI,
+                                 float(d[-1] - d[0]) / max(watch_m, 1e-9),
+                                 True, 0, limit),
+                   'ts': t, 'ds': d,
+                   'cum': (np.array([0.0, float(d[-1])]), np.zeros(2),
+                           np.zeros(2)),
+                   'hills': [], 'bad': [],
+                   'temp': _track_temperature(details, pick, clock0, t,
+                                              fetch_weather)}
+            continue
         recs = [pick]
-        pts, cuts, lead = _day_stream(recs, dem_cache)
+        pts, lead = _day_stream(recs, dem_cache)
         if len(pts) < 60:
             continue
         ta = np.array([p[0] for p in pts])
@@ -887,12 +1159,24 @@ def iter_efforts(fetch_weather=False):
         rawm = np.maximum.accumulate(raw)
         clock0 = E.alt_points(pick)[0][0]
         pinned = (None if course is None
-                  else _pin_to_course(course, pick, clock0, t, rawm))
+                  else _pin_to_course(course, pick, clock0, t, rawm,
+                                      float(race['time_sec'])))
         if pinned is None and not (LR.gps_ok(gate) or LR.gps_recovered(gate)):
             continue
+        # The watch's own samples (all of them, but for a late start).
+        own = np.ones(len(t), bool)
         if pinned is not None:
             # Distance from the course line: no scaling to apply.
-            fixed, bad = pinned
+            fixed, bad, lead_s = pinned
+            if lead_s > 0:
+                # The watch was started after the gun (``course_lines.pin``):
+                # the gun becomes the first sample, at the course's start,
+                # and the start the watch missed is covered in the time it
+                # missed.
+                t = np.concatenate(([t[0] - lead_s], t))
+                rawm = np.concatenate(([rawm[0]], rawm))
+                fixed = np.concatenate(([0.0], fixed))
+                own = np.concatenate(([False], own))
             stated_mi = course.total / MI
             limit = _walk_limit(t, fixed, float(fixed[-1] - fixed[0]) / MI)
             k = 1.0
@@ -917,7 +1201,8 @@ def iter_efforts(fetch_weather=False):
         kb = (float(em.at[dte, 'corr_miles'])
               / float(em.at[dte, 'watch_miles']))
         stored = hills_by_date.get(dte, [])
-        inc = np.concatenate(([True], np.diff(rawm) > 0))
+        inc = own.copy()
+        inc[own] = np.concatenate(([True], np.diff(rawm[own]) > 0))
 
         def carry(axis):
             """The stored hills and the altitude samples on ``axis`` — each
@@ -939,9 +1224,7 @@ def iter_efforts(fetch_weather=False):
         else:
             # Bridging / pinning stretched the axis locally.
             hills, alt_d = carry(fixed)
-        # Pauses are read off the stream as recorded, the vertical profile
-        # exactly as the backfill grids it ...
-        spans = _stretches(t, cuts)
+        # The vertical profile exactly as the backfill grids it ...
         cum = _vertical_cumulants(alt_d, a)
         if cum is None:
             continue
@@ -974,51 +1257,18 @@ def iter_efforts(fetch_weather=False):
         # dropped; their time stays between the samples either side).
         keep = np.concatenate(([True], np.diff(fixed) > 0))
         t, d = t[keep], fixed[keep] * k
-        label = (race['event'] if pd.notna(race['event'])
-                 and str(race['event']).strip() else None)
-        loc = day.get('display_name')
-        if pd.isna(loc) or not str(loc).strip():
-            loc = day.get('location')
-        for t_a, t_b in spans:
-            i0 = int(np.searchsorted(t, t_a, side='left'))
-            i1 = int(np.searchsorted(t, t_b, side='right'))
-            if i1 - i0 < 2:
-                continue
-            ts, ds = t[i0:i1], d[i0:i1]
-            length = (ds[-1] - ds[0]) / MI
-            # From the gun only: a stretch that starts after a pause is not
-            # mile-for-mile comparable with the rest.
-            if length < MIN_MILES or (ds[0] - d[0]) / MI > START_TOL_MI:
-                continue
-            meta = {'date': dte,
-                    'event': label if label else '',
-                    'location': '' if pd.isna(loc) else str(loc),
-                    'label_id': pick['_label_id'],
-                    'logged_mi': float(day['miles']),
-                    'stated_mi': round(stated_mi, 3),
-                    'dist_adj_pct': round(
-                        (float(fixed[-1] - fixed[0]) * k
-                         / max(float(rawm[-1] - rawm[0]), 1e-9) - 1.0)
-                        * 100.0, 2),
-                    'course': int(pinned is not None),
-                    'stretch_mi': round(float(length), 2),
-                    'fused': int(em.at[dte, 'fused'])
-                    if pd.notna(em.at[dte, 'fused']) else 0,
-                    'walk_limit_s': round(limit, 1),
-                    'city': ('' if pd.isna(day.get('city_state'))
-                             else str(day.get('city_state'))),
-                    'day_temp_c': (float(day['temp_c'])
-                                   if pd.notna(day.get('temp_c'))
-                                   else np.nan),
-                    # The race's result as entered (races.csv), and the
-                    # decimals it was entered with.
-                    'time_s': float(race['time_sec']),
-                    'time_dec': (int(race['time_dec'])
-                                 if pd.notna(race.get('time_dec')) else 0)}
-            yield {'meta': meta, 'ts': ts, 'ds': ds, 'cum': cum,
-                   'hills': hills, 'bad': bad,
-                   'temp': _track_temperature(details, pick, clock0, ts,
-                                              fetch_weather)}
+        if len(t) < 2:
+            continue
+        # The whole activity is the effort.
+        yield {'meta': _meta(day, race, pick, stated_mi,
+                             float(fixed[-1] - fixed[own][0]) * k
+                             / max(float(rawm[-1] - rawm[0]), 1e-9),
+                             pinned is not None,
+                             int(em.at[dte, 'fused'])
+                             if pd.notna(em.at[dte, 'fused']) else 0, limit),
+               'ts': t, 'ds': d, 'cum': cum, 'hills': hills, 'bad': bad,
+               'temp': _track_temperature(details, pick, clock0, t,
+                                          fetch_weather)}
 
 
 def build(fetch_weather=False):
