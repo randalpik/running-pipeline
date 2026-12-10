@@ -141,9 +141,21 @@ positions either side of it.
 
 - **Display only.** Nothing in `temp_c`, `watch_daily` or any model reads it.
 - Fetched only for the activities a caller names — `python -m
-  src.coros.long_efforts` (33 races, 3-7 requests each, once) — never by
+  src.coros.long_efforts` (each profile's races, once) — never by
   `ensure`, which is why it has its own folder (`ensure` lists `wx/*.json`).
   Same cached details directory, so no new actions/cache path.
+- **One request per race** (`derive_track` → `_request`: Open-Meteo answers
+  a list of positions in one call, in the order asked), tried up to
+  `TRACK_TRIES` (3) times on a `TRACK_TIMEOUT_S` (10 s) wait. Once
+  `TRACK_MAX_FAILED` (3) races in a row have used up their tries, the build
+  fetches no more (`ensure_track`); a race without a file is coloured by its
+  day temperature and retried next build. Why (first CI run, 2026-12-10): at
+  one request per position, no retry and a 20 s wait, about 1 request in 8
+  stalled in the TLS handshake (`<urlopen error _ssl.c:994: The handshake
+  operation timed out>`), and since any failure dropped the whole race
+  (3-8 positions), half the 38 races failed. The cause of the stalls from
+  the runner is not known. Checked the same day: one request returns the
+  same hours, temperatures and elevations as the per-position files.
 - Same provisional / final rule as the sidecar. Outside HRRR's domain
   (Berlin) the file records `src: none` and the plot falls back to the day's
   one value.

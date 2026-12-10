@@ -74,11 +74,25 @@ MAX_CONSECUTIVE_FAILURES = 5     # circuit breaker: stop fetching this build (of
 # A hung connection stalls its whole chunk, so keep this short; a timeout is
 # transient (no sidecar) and simply retries next build.
 TIMEOUT_S = 20
+# A race's track (``derive_track``) is ONE request for all its positions, tried
+# up to TRACK_TRIES times on a shorter wait, and after TRACK_MAX_FAILED races
+# in a row have used up their tries no more are fetched this build. Dec 2026,
+# first CI run: about 1 request in 8 stalled in the TLS handshake ("The
+# handshake operation timed out"); at one request per position (3-8 a race, no
+# retry, any failure dropping the race) that lost half the races, 20 s each.
+TRACK_TIMEOUT_S = 10
+TRACK_TRIES = 3
+TRACK_MAX_FAILED = 3
 OUTDOOR_RUN_SPORTS = {M.SPORT_RUN, M.SPORT_TRAIL_RUN, M.SPORT_TRACK_RUN}
 
 
 class TransientError(Exception):
     """Fetch failed in a way worth retrying next build (no sidecar written)."""
+
+
+class UnreachableError(TransientError):
+    """The request itself failed (network, timeout, server error) — as
+    opposed to an answer that is not final yet."""
 
 
 # ---------- sidecar I/O ----------
@@ -133,20 +147,22 @@ def _none(reason, **extra):
             "final": True, **extra}
 
 
-def _fetch_hourly(lat, lon, t0, t1):
-    """Open-Meteo HRRR hourly series bracketing [t0, t1]. Returns
-    (epoch_seconds, {var: array}, elevation_m) — out-of-domain hours come back
-    as NaN. A permanent client error (4xx) returns (None, None, reason).
-    Raises TransientError on network/server trouble."""
+def _request(lats, lons, t0, t1, timeout):
+    """One Open-Meteo HRRR request for the hourly series bracketing [t0, t1]
+    at each of the positions (``lats``/``lons``, in step). Returns the
+    answers, one per position in the order asked, or (None, reason) for a
+    permanent client error (4xx). Raises UnreachableError on network/server
+    trouble."""
     d0 = datetime.fromtimestamp(t0 - 3600, tz=timezone.utc).date()
     d1 = datetime.fromtimestamp(t1 + 3600, tz=timezone.utc).date()
     q = urllib.parse.urlencode({
-        "latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}",
+        "latitude": ",".join(f"{v:.4f}" for v in lats),
+        "longitude": ",".join(f"{v:.4f}" for v in lons),
         "start_date": d0.isoformat(), "end_date": d1.isoformat(),
         "hourly": ",".join(HOURLY), "models": MODEL,
         "wind_speed_unit": "mph", "timezone": "GMT"})
     try:
-        with urllib.request.urlopen(f"{API_URL}?{q}", timeout=TIMEOUT_S) as r:
+        with urllib.request.urlopen(f"{API_URL}?{q}", timeout=timeout) as r:
             body = json.loads(r.read())
     except urllib.error.HTTPError as e:
         # 429 (rate limit) is retryable; any other 4xx is a permanent refusal
@@ -156,16 +172,37 @@ def _fetch_hourly(lat, lon, t0, t1):
                 reason = json.loads(e.read()).get("reason", str(e))
             except (ValueError, OSError):
                 reason = str(e)
-            return None, None, reason
-        raise TransientError(f"HTTP {e.code}") from e
+            return None, reason
+        raise UnreachableError(f"HTTP {e.code}") from e
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
-        raise TransientError(str(e)) from e
-    h = body.get("hourly") or {}
+        raise UnreachableError(str(e)) from e
+    # One position is answered with an object, several with a list of them.
+    answers = body if isinstance(body, list) else [body]
+    if len(answers) != len(lats):
+        raise UnreachableError(
+            f"{len(answers)} answers for {len(lats)} positions")
+    return answers, None
+
+
+def _hourly(answer):
+    """(epoch_seconds, {var: array}, elevation_m) of one position's answer —
+    out-of-domain hours come back as NaN."""
+    h = answer.get("hourly") or {}
     times = np.array([datetime.fromisoformat(t).replace(tzinfo=timezone.utc).timestamp()
                       for t in h.get("time", [])], float)
     series = {v: np.array([np.nan if x is None else x for x in h.get(v, [])], float)
               for v in HOURLY}
-    return times, series, body.get("elevation")
+    return times, series, answer.get("elevation")
+
+
+def _fetch_hourly(lat, lon, t0, t1):
+    """Open-Meteo HRRR hourly series bracketing [t0, t1] at one position:
+    ``_hourly``'s triple. A permanent client error (4xx) returns
+    (None, None, reason). Raises TransientError on network/server trouble."""
+    answers, reason = _request([lat], [lon], t0, t1, TIMEOUT_S)
+    if answers is None:
+        return None, None, reason
+    return _hourly(answers[0])
 
 
 def derive(rec, *, now=None):
@@ -220,17 +257,30 @@ def load_track(details_dir, label_id):
 
 def derive_track(points, *, now=None):
     """Track dict for ``points`` — [(epoch_s, lat, lon)] in clock order, the
-    runner's position every ``TRACK_STEP_S`` — or raise TransientError. One
-    request per point; each keeps the hours bracketing the whole window."""
+    runner's position every ``TRACK_STEP_S`` — or raise TransientError
+    (UnreachableError once every try has failed). One request for all the
+    points, tried up to ``TRACK_TRIES`` times; each point keeps the hours
+    bracketing the whole window."""
     now = time.time() if now is None else now
     t0, t1 = float(points[0][0]), float(points[-1][0])
+    for attempt in range(TRACK_TRIES):
+        try:
+            answers, reason = _request([p[1] for p in points],
+                                       [p[2] for p in points], t0, t1,
+                                       TRACK_TIMEOUT_S)
+            break
+        except UnreachableError as e:
+            if attempt == TRACK_TRIES - 1:
+                raise UnreachableError(
+                    f"{e} ({TRACK_TRIES} tries)") from e
+        finally:
+            time.sleep(REQUEST_INTERVAL_S)
+    if answers is None:                     # permanent client error from the API
+        return {"v": TRACK_VERSION, "src": "none", "reason": f"api: {reason}",
+                "t0": t0, "t1": t1, "final": True}
     out = []
-    for t, lat, lon in points:
-        times, series, elev = _fetch_hourly(lat, lon, t0, t1)
-        time.sleep(REQUEST_INTERVAL_S)
-        if times is None:                   # permanent client error from the API
-            return {"v": TRACK_VERSION, "src": "none", "reason": f"api: {elev}",
-                    "t0": t0, "t1": t1, "final": True}
+    for (t, lat, lon), answer in zip(points, answers):
+        times, series, elev = _hourly(answer)
         keep = (times >= t0 - 3600.0) & (times <= t1 + 3600.0)
         temp = series["temperature_2m"][keep]
         if not keep.any() or not np.isfinite(temp).all():
@@ -248,25 +298,40 @@ def derive_track(points, *, now=None):
             "final": now - t1 >= FINAL_AFTER_S}
 
 
+# Races in a row whose track could not be fetched, this process (a build).
+_track_failed = 0
+
+
 def ensure_track(details_dir, label_id, points, *, now=None, fetch=True):
     """The activity's track dict, fetched when there is none or a provisional
     one has settled. None when there is nothing to return: no file and
     ``fetch`` off, too few points, or a transient failure (retried next
     build). A provisional file is returned as it stands if its re-fetch
-    fails."""
+    fails. Once ``TRACK_MAX_FAILED`` races in a row could not be reached,
+    the rest of the build fetches none (offline / API down)."""
+    global _track_failed
     now = time.time() if now is None else now
     tr = load_track(details_dir, label_id)
     due = tr is None or (not is_final(tr)
                          and now - float(tr.get("t1") or 0) >= FINAL_AFTER_S)
     if not due or not fetch or len(points) < 2:
         return tr
+    if _track_failed >= TRACK_MAX_FAILED:
+        return tr
     print(f"[weather_hrrr] fetching temperature along activity {label_id} "
-          f"({len(points)} positions, Open-Meteo HRRR)", flush=True)
+          f"({len(points)} positions, one Open-Meteo HRRR request)", flush=True)
     try:
         new = derive_track(points, now=now)
     except TransientError as e:
         print(f"[weather_hrrr] track {label_id}: {e} — retried next build")
+        if isinstance(e, UnreachableError):
+            _track_failed += 1
+            if _track_failed >= TRACK_MAX_FAILED:
+                print(f"[weather_hrrr] {_track_failed} races in a row not "
+                      f"reached; no more tracks fetched this build — the "
+                      f"rest retry next build")
         return tr
+    _track_failed = 0
     p = track_path(details_dir, label_id)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
