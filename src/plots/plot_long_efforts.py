@@ -5,15 +5,23 @@ axis, to look at how and when pace fades late in a race. THREE PLOTS under
 one switch, top right (the Annual tab's pill switch, ``widgets.toggle_bar``):
 Marathon, Half marathon, 10K (Max, Dec 2026) — each with its own races, axes,
 legend and colour shading; a distance with no race has no button, and a page
-with one distance has no switch. Two views of the same races: MILE SPLITS (default; lines only, no markers — the mile gridlines
-mark the miles and a dip in pace shows a walk) and the CONTINUOUS curve —
+with one distance has no switch. Three views of the same races: MILE SPLITS
+(default; lines only, no markers — the mile gridlines mark the miles and a
+dip in pace shows a walk), 5K SPLITS (the same, cut every 5 km, its pace
+axis in min/5K; each split is drawn at its end; the stretch left to the finish, shorter than a split,
+is not drawn as a pace in either — Max, 2026-12-09) and the CONTINUOUS
+curve —
 running pace smoothed over a few minutes, each running segment on its own,
 with every walk or stop (slower than twice the race's own average pace) drawn
 as a dotted L bridging the running either side: across the gap at the slower
 of the two ends, then up to the other (Max, Dec 2026 — a walk has a duration,
 not a drawn pace, and a line down to the limit only added clutter).
-"Normalize elevation" switches either view to its flat-equivalent. The pace
-axis encloses everything drawn — there is no range toggle. Reads the tables
+"Normalize elevation" switches any view to its flat-equivalent. "Cumulative
+time" (Max, 2026-12-09) puts the time since the start on the y-axis in place
+of pace: every line runs from (0, 0) to the race's distance and official
+time, all three views on one time axis, the curve unbroken through its
+walks. The pace axis encloses everything drawn — there is no range toggle.
+Reads the tables
 written by ``src/coros/long_efforts.py`` — run that first; this plot does no
 stream work.
 
@@ -45,8 +53,9 @@ The hovered race is raised to the top and outlined in white (as the Shoes
 tab outlines a pair) — its own colour stays; nothing is dimmed. Once a line
 is hovered it keeps the tooltip until the cursor leaves its reach, even where
 another line runs closer. The tooltip is the race (event, date, city), the
-point (mile, pace, flat-equivalent, climb, temperature, walking) and the
-race's distance and result — no provenance notes.
+point (mile or split, pace, flat-equivalent, climb, temperature, walking,
+the time elapsed and its flat-equivalent) and the race's distance and result
+— no provenance notes.
 
 The tab is "Race Paces" (slug ``race_paces``, after Race Distances): the
 general name is deliberate — it holds half marathons and 10Ks as well as
@@ -66,8 +75,8 @@ import plotly.graph_objects as go
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from src.coros.long_efforts import (OUT as SPLITS, OUT_CURVE, OUT_WALKS,
-                                    CLASSES)
+from src.coros.long_efforts import (OUT as SPLITS, OUT_5K, OUT_CURVE,
+                                    OUT_WALKS, CLASSES, SPLIT_5K_M)
 from src.plotting import widgets
 from src.plotting import (render_plot, CursorTooltip, apply_default_layout,
                           right_margin_for_anchored_box, nice_time_ticks,
@@ -79,6 +88,7 @@ from src.plotting.gradients import (gradient_at, rgb_to_hex, css_gradient,
                                     NO_DATA_GRAY)
 from src.plots.make_geography_plot import city_colors
 from src.shared.paths import OUTPUT_DIR
+from src.shared.units import METERS_PER_MILE as MI
 
 OUT_HTML = OUTPUT_DIR / 'race_paces.html'
 _JS = Path(__file__).resolve().parent / 'plot_long_efforts.js'
@@ -87,9 +97,9 @@ _CSS = Path(__file__).resolve().parent / 'plot_long_efforts.css'
 # The right rail: the legend, with the controls box under it. Wide enough for
 # the longest legend row in full (tests/tooltip checks none is cut off).
 RAIL_WIDTH = 320
-# The controls box is only as wide as its own controls need (the view switch,
-# the labelled dropdown) and sits at the rail's right edge.
-CONTROLS_WIDTH = 220
+# The controls box is only as wide as its own controls need (the three-way
+# view switch, the labelled dropdown) and sits at the rail's right edge.
+CONTROLS_WIDTH = 290
 LINE_WIDTH = 1.6
 # The hovered race: its line this much (px) wider, so its colour carries, and
 # a white outline this much either side of that.
@@ -104,8 +114,18 @@ TEMP_STEP_C = 0.5
 # The distance switch: ``long_efforts.CLASSES`` in order, labelled. The page
 # opens on the first one that has a race.
 CLASS_LABEL = {'marathon': 'Marathon', 'half': 'Half marathon', '10k': '10K'}
-# The curve view's x-axis runs this share of the longest race past its end.
+# The curve view's x-axis runs this share of the longest race past its end —
+# as does every view's with Cumulative time on, and its time axis past the
+# longest time.
 CURVE_PAD = 0.0075
+# The 5K view's x-axis is in miles like the others, ticked every 5 km.
+SPLIT_5K_MI = SPLIT_5K_M / MI
+# A split is whole from this far (mi) under its length: the tables round.
+SPLIT_WHOLE_TOL = 1e-3
+# Cumulative time: the gridline intervals to choose from (minutes), for about
+# this many gridlines.
+CUM_LADDER_MIN = (1, 2, 5, 10, 15, 20, 30, 60)
+CUM_TICKS = 14
 
 
 def _events(splits):
@@ -125,6 +145,18 @@ def _axis(lo, hi, target=14):
     ticks, text = nice_time_ticks(lo, hi, target=target)
     return {'range': [ticks[-1] / 60.0, ticks[0] / 60.0],
             'tickvals': [t / 60.0 for t in ticks], 'ticktext': text}
+
+
+def _cum_axis(hi_s):
+    """The time axis of the cumulative view up to ``hi_s`` seconds: zero at
+    the bottom, round h:mm gridlines. Plotted in minutes, as the paces are."""
+    hi = hi_s / 60.0
+    step = next((m for m in CUM_LADDER_MIN if hi / m <= CUM_TICKS),
+                CUM_LADDER_MIN[-1])
+    vals = [float(v) for v in np.arange(0.0, hi * (1.0 + CURVE_PAD), step)]
+    return {'range': [0.0, round(hi * (1.0 + CURVE_PAD), 3)],
+            'tickvals': vals,
+            'ticktext': [f'{int(v) // 60}:{int(v) % 60:02d}' for v in vals]}
 
 
 def _bridged(pace, walk):
@@ -301,7 +333,8 @@ def _legend(events, colors, classes, default):
 
 
 def main():
-    missing = [p.name for p in (SPLITS, OUT_CURVE, OUT_WALKS) if not p.exists()]
+    missing = [p.name for p in (SPLITS, OUT_5K, OUT_CURVE, OUT_WALKS)
+               if not p.exists()]
     if missing:
         # No page (and no stale one): the shell hides the tab.
         OUT_HTML.unlink(missing_ok=True)
@@ -315,6 +348,11 @@ def main():
     splits['city'] = splits['city'].fillna('')
     if 'race_class' not in splits:      # a table from before the switch
         splits['race_class'] = CLASSES[0]
+    fives = pd.read_csv(OUT_5K, dtype=ids)
+    # A race's last row may be the stretch left to the finish, shorter than
+    # a split: drawn only with Cumulative time on, never as a pace.
+    splits['whole'] = splits['len_mi'] >= 1.0 - SPLIT_WHOLE_TOL
+    fives['whole'] = fives['len_mi'] >= SPLIT_5K_MI - SPLIT_WHOLE_TOL
     curve = pd.read_csv(OUT_CURVE, dtype=ids)
     walks = pd.read_csv(OUT_WALKS, dtype=ids)
     events = _events(splits)
@@ -339,12 +377,15 @@ def main():
         walk = g['walk_s'].to_numpy(dtype=float)
         key = (curve['date'] == meta['date']) & (curve['label_id'] == meta['label_id'])
         c = curve[key].sort_values('mi')
+        k5 = fives[(fives['date'] == meta['date'])
+                   & (fives['label_id'] == meta['label_id'])].sort_values('split')
         cw = c['walk'].to_numpy(dtype=bool)
         fig.add_trace(go.Scatter(
             # Only the distance the page opens on is drawn; the script fills
             # the others in when the switch asks for them.
-            x=g['mile'].tolist() if first else [],
-            y=(g['pace_s'] / 60.0).round(4).tolist() if first else [],
+            x=g.loc[g['whole'], 'end_mi'].round(4).tolist() if first else [],
+            y=((g.loc[g['whole'], 'pace_s'] / 60.0).round(4).tolist()
+               if first else []),
             mode='lines',
             name=f"{meta['date']} · {_title(meta)}",
             line=dict(color=color, width=LINE_WIDTH),
@@ -373,12 +414,37 @@ def main():
             'mtemp': _nullable(g['temp_c'], 1),
             'ctemp': _nullable(c['temp_c'], 1),
             'stated_mi': round(float(meta['stated_mi']), 2),
-            'mile': g['mile'].tolist(),
+            # The result and the curve's flat-equivalent of it (s): where the
+            # cumulative curve ends.
+            'time_s': round(float(meta['time_s']), 2),
+            'flat_s': round(float(meta['flat_time_s']), 2),
+            # Mile splits: each split's end (mi) and length, its pace and
+            # flat-equivalent (s/mi), and the two clocks at its end (s).
+            # ``mwhole`` / ``kwhole``: how many of them are whole splits —
+            # all, or all but the last (the stretch left to the finish),
+            # which is drawn only with Cumulative time on.
+            'mile': g['end_mi'].round(4).tolist(),
+            'mlen': g['len_mi'].round(4).tolist(),
+            'mwhole': int(g['whole'].sum()),
+            'kwhole': int(k5['whole'].sum()),
             'raw': g['pace_s'].round(1).tolist(),
             'flat': g['flat_pace_s'].round(1).tolist(),
             'gain': g['gain_ft'].round(0).tolist(),
             'loss': g['loss_ft'].round(0).tolist(),
             'walk': walk.tolist(),
+            'mel': g['elapsed_s'].round(2).tolist(),
+            'mfel': g['flat_elapsed_s'].round(2).tolist(),
+            # 5K splits: the same.
+            'kx': k5['end_mi'].round(4).tolist(),
+            'klen': k5['len_mi'].round(4).tolist(),
+            'kraw': k5['pace_s'].round(1).tolist(),
+            'kflat': k5['flat_pace_s'].round(1).tolist(),
+            'kgain': k5['gain_ft'].round(0).tolist(),
+            'kloss': k5['loss_ft'].round(0).tolist(),
+            'kwalk': k5['walk_s'].astype(float).tolist(),
+            'ktemp': _nullable(k5['temp_c'], 1),
+            'kel': k5['elapsed_s'].round(2).tolist(),
+            'kfel': k5['flat_elapsed_s'].round(2).tolist(),
             # The continuous curve: position (mi), drawn pace and its
             # flat-equivalent (s/mi; through a walk, the level of its dotted
             # bridge), walking flags.
@@ -388,6 +454,9 @@ def main():
             'craw': _bridged(c['pace_s'], cw).round(2).tolist(),
             'cflat': _bridged(c['flat_pace_s'], cw).round(2).tolist(),
             'cwalk': cw.astype(int).tolist(),
+            # ... and the two clocks where each cell sits (s).
+            'cel': c['elapsed_s'].round(1).tolist(),
+            'cfel': c['flat_elapsed_s'].round(1).tolist(),
         })
     # Per distance: one y-range per view, enclosing everything it draws —
     # BOTH the measured and the flat-equivalent values, so the Normalize
@@ -400,20 +469,44 @@ def main():
         own = splits[splits['race_class'] == cls]
         keys = own[['date', 'label_id']].drop_duplicates()
         crv = curve.merge(keys, on=['date', 'label_id'])
-        mile_both = np.concatenate([own['pace_s'].to_numpy(float),
-                                    own['flat_pace_s'].to_numpy(float)])
+        k5s = fives.merge(keys, on=['date', 'label_id'])
         running = crv[crv['walk'] == 0]
-        curve_both = np.concatenate([running['pace_s'].to_numpy(float),
-                                     running['flat_pace_s'].to_numpy(float)])
-        far = float(crv['mi'].max())
+
+        def both(frame, per=1.0):
+            # ``per``: the miles the axis is per (a 5K's for the 5K view).
+            return _axis(
+                per * float(frame[['pace_s', 'flat_pace_s']].min().min()),
+                per * float(frame[['pace_s', 'flat_pace_s']].max().max()))
+
+        far = float(own['end_mi'].max())
+        fives_at = np.arange(1, int(far / SPLIT_5K_MI + 1e-6) + 1)
         per_class[cls] = {
             'label': CLASS_LABEL[cls],
-            'axis': {
-                'mile': _axis(float(mile_both.min()), float(mile_both.max())),
-                'curve': _axis(float(curve_both.min()),
-                               float(curve_both.max()))},
-            'xrange': {'mile': [0.5, int(own['mile'].max()) + 0.5],
-                       'curve': [0.0, round(far * (1.0 + CURVE_PAD), 2)]},
+            # The split views' pace axes: the whole splits, the only ones
+            # drawn as a pace. The 5K view's is per 5K (Max, 2026-12-09),
+            # the others per mile.
+            'axis': {'mile': both(own[own['whole']]),
+                     'k5': both(k5s[k5s['whole']], SPLIT_5K_MI),
+                     'curve': both(running)},
+            # Cumulative time: one time axis for the three views, enclosing
+            # the result and every flat-equivalent of it.
+            'cum': _cum_axis(float(max(
+                own['time_s'].max(), own['flat_time_s'].max(),
+                own['flat_elapsed_s'].max(), k5s['flat_elapsed_s'].max()))),
+            # Half a split clear of the first and last whole splits; the
+            # curve, and every view with Cumulative time on, from the start
+            # to the finish.
+            'xrange': {
+                'mile': [0.5, round(float(
+                    own.loc[own['whole'], 'end_mi'].max()) + 0.5, 2)],
+                'k5': [round(SPLIT_5K_MI / 2.0, 2),
+                       round(float(k5s.loc[k5s['whole'], 'end_mi'].max())
+                             + SPLIT_5K_MI / 2.0, 2)],
+                'curve': [0.0, round(far * (1.0 + CURVE_PAD), 2)]},
+            # The 5K view's gridlines: every 5 km, on the mile axis.
+            'k5ticks': {'vals': [round(float(k * SPLIT_5K_MI), 4)
+                                 for k in fives_at],
+                        'text': [f'{5 * int(k)}K' for k in fives_at]},
             # The recency strip's end labels.
             'ticks': ticks[cls],
         }
@@ -443,6 +536,7 @@ def main():
             + widgets.divider()
             + widgets.button_row([
                 ('le-view-mile', 'Mile splits', {'data-leview': 'mile'}),
+                ('le-view-k5', '5K splits', {'data-leview': 'k5'}),
                 ('le-view-curve', 'Continuous', {'data-leview': 'curve'})])
             + widgets.subtitle(
                 'Continuous: running pace smoothed over a few minutes. '
@@ -452,8 +546,12 @@ def main():
             + widgets.checkbox_rows([('elev', 'Normalize elevation')],
                                     data_attr='lenorm', checked=False)
             + widgets.subtitle(
-                'Flat-equivalent pace: the grade cost of climbs and descents '
-                'removed.')
+                'Adjust the pace to account for elevation changes.')
+            + widgets.divider()
+            + widgets.checkbox_rows([('time', 'Cumulative time')],
+                                    data_attr='lecum', checked=False)
+            + widgets.subtitle(
+                'See total time over distance instead of average pace.')
         ),
         compact=True, anchor='', width_px=CONTROLS_WIDTH,
     )
@@ -471,6 +569,8 @@ def main():
         widgets.js_globals({
             'COLOR_BY': strip,
             'LE': {'events': payload, 'classes': per_class, 'klass': default,
+                   # Miles in 5 km: the 5K view draws its paces per 5K.
+                   'k5mi': round(SPLIT_5K_MI, 6),
                    'style': {'width': LINE_WIDTH, 'lift': LIFT_PX,
                              'halo': HALO_PX},
                    'color': {'default': COLOR_DEFAULT, 'temp': temp_lookup}},

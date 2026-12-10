@@ -1,5 +1,6 @@
-"""Mile splits of every recorded marathon, half marathon and 10K — the tables
-behind the Race Paces tab (first built as the marathon-durability corpus).
+"""Mile and 5K splits of every recorded marathon, half marathon and 10K — the
+tables behind the Race Paces tab (first built as the marathon-durability
+corpus).
 
 An EFFORT is a logged race's watch activity, whole, on the watch's ACTIVITY
 CLOCK (Max, 2026-12-09: "Mid-race pauses should be ignored, and this
@@ -7,6 +8,23 @@ tracking should use activity time"): a button pause is taken out of the
 clock (``_activity_clock``) and breaks nothing. Before that a race counted
 only as an unbroken stretch from the gun of 18+ miles, and one accidental
 1 s press 20 minutes into a half marathon dropped the race.
+
+START TO FINISH, ON THE OFFICIAL TIME (Max, 2026-12-09: "It must conform to
+the race's official time"). The race is the stretch of the recording between
+two points: on a course line, where the watch's own fixes cross the line's
+start point and its finish point (``course_lines.pin``; a watch started in
+the corral or left running past the mat is cut there), and the recording's
+own end where they cross neither — its first sample, the last one that
+moved; for a race without a line and for a track race, the recording's own
+ends (a track race stops at the first sample at its distance). Between the
+two the positions span the line's whole length and the clock is scaled onto
+the official time (``_official_clock``), so every race starts at 0 and ends
+at its distance and its result exactly. ``clock_adj_s`` is what the scaling
+added — the official time less the watch's own: 11.1 s for Boston 2021,
+within 4.6 s for every other race. The one other case is a watch started
+well after the gun (more than ``course_lines.LATE_START_S`` short, its fixes
+never crossing the start): the missing start is counted back from the finish
+(``course_lines.pin``). Nothing here names a race or a runner.
 
 THE EXCEPTION IS A TIME TRIAL (event name holding ``TIME_TRIAL``; Max,
 2026-12-09: "A time trial's logged time is the watch's, so pauses do make it
@@ -77,10 +95,13 @@ the official figure by one factor — i.e. its error is assumed to accrue
 evenly along the run — after the GPS blackouts below are bridged. The
 blackout machinery serves only these races.
 
-Each mile carries its measured pace and its FLAT-EQUIVALENT pace — the
-two-channel grade engine (``shared.elevation_cost``) applied at mile grain on
-the same substrate the backfill measured: the day's stitched, baro+DEM-fused
-profile and the veto-cleaned hills of ``elevation_hills.csv``.
+Each split carries its measured pace and its FLAT-EQUIVALENT pace — the
+two-channel grade engine (``shared.elevation_cost``) applied to the split as
+one window on the same substrate the backfill measured: the day's stitched,
+baro+DEM-fused profile and the veto-cleaned hills of ``elevation_hills.csv``.
+SPLITS are miles and 5 km (``_effort_rows``); the last row is the stretch left
+to the finish, shorter — in the tables for the cumulative clock, not drawn as
+a pace (Max, 2026-12-09).
 
     excess gain/loss = the mile's gross fused gain/loss − the flat-ground floor
     g_eff            = Σ_hills(vert·grade inside the mile) / excess
@@ -177,9 +198,18 @@ a blackout are often degraded too) BEFORE the race is scaled to its official dis
 back where it was lost instead of being smeared over every mile. Requiring
 running fixes on both sides is what keeps this from ever erasing a walk.
 
-Writes ``long_effort_splits.csv`` (one row per effort-mile),
-``long_effort_curve.csv`` (the curve) and ``long_effort_walks.csv`` (one row
-per walk) into the data folder of the profile being built (``DATA_DIR``):
+TWO CLOCKS run along every race, for the page's cumulative view:
+``elapsed_s`` (the official clock at a split's end, at a curve cell) and
+``flat_elapsed_s``, its flat-equivalent — per view the running sum of what
+that view shows: the splits' own flat-equivalent times, and for the curve
+each second over (1 + its grade cost) (``_flat_clock``; its total is
+``flat_time_s``). The engine is not linear in its window, so the three
+totals differ by seconds (49 s at most, Boston 2021).
+
+Writes ``long_effort_splits.csv`` (one row per mile split),
+``long_effort_5k.csv`` (one per 5K split), ``long_effort_curve.csv`` (the
+curve) and ``long_effort_walks.csv`` (one row per walk) into the data folder
+of the profile being built (``DATA_DIR``):
 run_pipeline.sh's ``race_paces`` step for the hand-log profile,
 ``build_profiles.build_coros_data`` for a watch profile. Everything about the
 runner — races, watch cache, departures from a course — is that profile's
@@ -216,6 +246,7 @@ SHORT_CLASS = dict(zip(CL.SHORT_RACES_M, ('10k', 'half')))
 OUT = DATA_DIR / 'long_effort_splits.csv'
 OUT_CURVE = DATA_DIR / 'long_effort_curve.csv'
 OUT_WALKS = DATA_DIR / 'long_effort_walks.csv'
+OUT_5K = DATA_DIR / 'long_effort_5k.csv'
 
 # The event label of a time trial (matched anywhere in the name, any case —
 # as the Dashboard does).
@@ -249,6 +280,10 @@ GRADE_STEP_MI = 0.01
 # within END_TRIM_M of the end.
 START_TRIM_M = 5.0
 END_TRIM_M = 30.0
+# The splits (``_effort_rows``): miles and 5 km, and how much of one the
+# stretch left before the finish must be to stand as a row of its own.
+SPLIT_5K_M = 5000.0
+SPLIT_MIN_FRAC = 0.01
 
 # GPS blackouts (module docstring).
 BLACKOUT_MIN_S = 10
@@ -276,12 +311,15 @@ RANGE_PASSES = 3
 
 KEYS = ['date', 'event', 'race_class', 'location', 'label_id', 'logged_mi',
         'stated_mi', 'course',
-        'dist_adj_pct', 'fused', 'walk_limit_s', 'city',
-        'day_temp_c', 'time_s', 'time_dec']
-COLUMNS = KEYS + ['mile', 'pace_s', 'flat_pace_s', 'cost_frac', 'gain_ft',
-                  'loss_ft', 'g_up', 'g_dn', 'walk_s', 'gps_s', 'temp_c']
+        'dist_adj_pct', 'clock_adj_s', 'fused', 'walk_limit_s', 'city',
+        'day_temp_c', 'time_s', 'time_dec', 'flat_time_s']
+SPLIT_COLUMNS = ['pace_s', 'flat_pace_s', 'cost_frac', 'gain_ft', 'loss_ft',
+                 'g_up', 'g_dn', 'walk_s', 'gps_s', 'temp_c', 'end_mi',
+                 'len_mi', 'elapsed_s', 'flat_elapsed_s']
+COLUMNS = KEYS + ['mile'] + SPLIT_COLUMNS
+COLUMNS_5K = ['date', 'label_id', 'split'] + SPLIT_COLUMNS
 CURVE_COLUMNS = ['date', 'label_id', 'mi', 'pace_s', 'flat_pace_s', 'walk',
-                 'gps', 'temp_c']
+                 'gps', 'temp_c', 'elapsed_s', 'flat_elapsed_s']
 WALK_COLUMNS = ['date', 'label_id', 'start_mi', 'end_mi', 'dur_s']
 
 
@@ -429,7 +467,13 @@ def _day_stream(recs, dem_cache):
     stitch) drops them. Elevation loses nothing, but pace would lose the first
     tens of metres of the run — and a run scaled onto exactly 21.0 mi would
     lose its 21st mile to them. They are returned as (t_s, raw_dist_m) on the
-    stitched axes for the pace stream alone."""
+    stitched axes for the pace stream alone.
+
+    It stops reporting early too: the LAST activity's closing samples carry
+    distance and no altitude (1-17 s of them in every race; Craft Classic
+    2023 lost its last 78 m to them), and are returned with the lead ones.
+    Another activity's would overlap the next on the stitched clock, and
+    only a race's own activity is ever passed alone."""
     profiles = [DEM.activity_dem_profile(r, dem_cache) for r in recs]
     pts, _bounds = E._stitch(recs, profiles)
     lead, i0 = [], 0
@@ -446,6 +490,10 @@ def _day_stream(recs, dem_cache):
         head = [h for h in head if h[0] > prev_end]
         lead += head
         i0 += len(ap)
+        if rec is recs[-1]:
+            lead += [(f[0] / 100.0 - t0 + base_t, f[1] / 100.0 - d0 + base_d)
+                     for f in rec.get('freq') or []
+                     if f[1] is not None and f[0] / 100.0 > ap[-1][0]]
     return pts, lead
 
 
@@ -809,8 +857,9 @@ def _union(spans):
 def _pin_to_course(course, rec, clock0, t, rawm, result_s):
     """``course_lines.pin`` for one race activity: (course distance per
     stream sample, untrusted spans, seconds the race had been running at the
-    first sample) or None. ``result_s`` is the race's official time; it runs
-    through the button pauses the activity clock leaves out."""
+    first sample, the race's start and finish on the stream's clock) or
+    None. ``result_s`` is the race's official time; it runs through the
+    button pauses the activity clock leaves out."""
     rows = [f for f in rec.get('freq') or []
             if len(f) >= 5 and f[1] is not None]
     if len(rows) < 60:
@@ -825,12 +874,52 @@ def _pin_to_course(course, rec, clock0, t, rawm, result_s):
                   result_s=result_s - float(np.sum(rec.get('_pause_s') or 0.0)))
 
 
-def _effort_curve(ts, ds, cum, hills, params, bad, limit, temp=None):
+def _between(t, start, finish, *cols):
+    """The stream from clock ``start`` to ``finish``: the samples between
+    the two, and one put AT each (every column read there)."""
+    m = (t > start) & (t < finish)
+    ends = np.array([start, finish], float)
+    out = [np.concatenate((ends[:1], t[m], ends[1:]))]
+    for c in cols:
+        e = np.interp(ends, t, c)
+        out.append(np.concatenate((e[:1], c[m], e[1:])))
+    return out
+
+
+def _official_clock(t, result_s, bad, temp):
+    """The stream's clock scaled onto the race's official time (module
+    docstring): 0 at its first sample, ``result_s`` at its last. The
+    untrusted spans and the temperature series move with it. Returns
+    (clock, spans, series, the seconds the scaling added)."""
+    t0, own = float(t[0]), float(t[-1] - t[0])
+    k = result_s / own
+
+    def on(x):
+        return (np.asarray(x, float) - t0) * k
+
+    return (on(t), [(float(on(u)), float(on(v))) for u, v in bad],
+            None if temp is None else (on(temp[0]), temp[1]),
+            result_s - own)
+
+
+def _flat_clock(ts, ds, profile):
+    """The FLAT-EQUIVALENT clock at each stream sample: every step's time
+    over (1 + its grade cost) — what the same effort takes on flat ground —
+    summed from the start. ``profile`` is the race's ``_cost_profile``, the
+    one the continuous curve is priced by (the splits price each split as
+    one window, and keep their own running sum: ``_effort_rows``)."""
+    frac = np.interp((ds[:-1] + ds[1:]) / 2.0, *profile)
+    return np.concatenate(([0.0], np.cumsum(np.diff(ts) / (1.0 + frac))))
+
+
+def _effort_curve(ts, ds, cum, hills, params, bad, limit, temp=None,
+                  profile=None):
     """The continuous curve of one effort (module docstring); ``limit`` is
     the race's walk limit (s/mi), ``temp`` its (clock s, °C) temperature
-    series or None. Returns (per_second, curve_rows, walk_rows);
-    ``per_second`` is (clock, walk flag, blackout flag, °C) for attributing
-    walking, bridged time and temperature to miles."""
+    series or None, ``profile`` its ``_cost_profile`` when the caller has
+    it. Returns (per_second, curve_rows, walk_rows); ``per_second`` is
+    (clock, walk flag, blackout flag, °C) for attributing walking, bridged
+    time and temperature to splits."""
     i0 = int(np.searchsorted(ds, ds[0] + START_TRIM_M, side='right')) - 1
     i1 = int(np.searchsorted(ds, ds[-1] - END_TRIM_M, side='left'))
     tg = np.arange(ts[i0], ts[i1] + 1e-9, 1.0)
@@ -841,7 +930,8 @@ def _effort_curve(ts, ds, cum, hills, params, bad, limit, temp=None):
                 deg), [], []
     pos = np.interp(tg, ts, ds)
     # Grade cost along the course, then at each second's position.
-    xs, cost = _cost_profile(ds[0], ds[-1], cum, hills, params)
+    xs, cost = (_cost_profile(ds[0], ds[-1], cum, hills, params)
+                if profile is None else profile)
     frac = np.interp(pos, xs, cost)
     flat = np.cumsum(np.diff(pos, prepend=pos[0]) * (1.0 + frac))
     # Centred SMOOTH_S average (the window shrinks at the two ends).
@@ -897,23 +987,42 @@ def _effort_curve(ts, ds, cum, hills, params, bad, limit, temp=None):
     return (tg, walk, gps, deg), curve, walks
 
 
-def _effort_rows(ts, ds, cum, hills, params, per_second):
-    """Per-mile rows for one stretch: ``ts``/``ds`` its clock and corrected
-    stitched distance (m, strictly increasing), ``cum`` the day's vertical
+def _effort_rows(ts, ds, cum, hills, params, per_second, step_m, key):
+    """One race cut every ``step_m`` from its start (a mile, 5 km), one row
+    per split, numbered from 1 under ``key``: ``ts``/``ds`` its clock and
+    course distance (m, strictly increasing), ``cum`` the day's vertical
     cumulants, ``per_second`` the curve's (clock, walk flag, blackout flag,
-    °C)."""
+    °C).
+
+    The last row is what is left to the finish, a shorter split — a
+    remainder under ``SPLIT_MIN_FRAC`` of a split is no row of its own, and
+    the one before it runs to the finish. The page draws that last, shorter
+    row only with Cumulative time on, never as a pace (Max, 2026-12-09: a
+    half marathon's 0.11 mi lasts about 30 s, where one second is 9-10 s/mi;
+    it read 4:15/mi for a race he rules that out for).
+    ``pace_s`` is per mile whatever the split's length (``len_mi``);
+    ``elapsed_s`` is the clock at its end (``end_mi``) and
+    ``flat_elapsed_s`` the flat-equivalent one: the running sum of these
+    splits' own flat-equivalent times."""
     tg, walk, gps, deg = per_second
+    span = float(ds[-1] - ds[0])
     # Tolerance: a run scaled onto exactly 21.0 mi must yield its 21st mile.
-    n = int(np.floor((ds[-1] - ds[0]) / MI + 1e-6))
-    marks = ds[0] + MI * np.arange(n + 1)
+    n = int(np.floor(span / step_m + 1e-6))
+    marks = ds[0] + step_m * np.arange(n + 1)
+    if span - n * step_m > SPLIT_MIN_FRAC * step_m:
+        marks = np.append(marks, ds[-1])
+    elif n:
+        marks[-1] = ds[-1]
     tm = np.interp(marks, ds, ts)
-    rows = []
-    for m in range(n):
-        pace = float(tm[m + 1] - tm[m])
+    rows, flat = [], 0.0
+    for m in range(len(marks) - 1):
+        length = float(marks[m + 1] - marks[m]) / MI
+        pace = float(tm[m + 1] - tm[m]) / length
         frac, gain, loss, g_up, g_dn = _window_cost(
             marks[m], marks[m + 1], cum, hills, params)
+        flat += float(tm[m + 1] - tm[m]) / (1.0 + frac)
         inside = (tg >= tm[m]) & (tg < tm[m + 1])
-        rows.append({'mile': m + 1,
+        rows.append({key: m + 1,
                      'pace_s': round(pace, 1),
                      'flat_pace_s': round(pace / (1.0 + frac), 1),
                      'cost_frac': round(frac, 5),
@@ -922,7 +1031,11 @@ def _effort_rows(ts, ds, cum, hills, params, per_second):
                      'walk_s': int(walk[inside].sum()),
                      'gps_s': int(gps[inside].sum()),
                      'temp_c': (round(float(deg[inside].mean()), 2)
-                                if inside.any() else np.nan)})
+                                if inside.any() else np.nan),
+                     'end_mi': round(float(marks[m + 1] - ds[0]) / MI, 4),
+                     'len_mi': round(length, 4),
+                     'elapsed_s': round(float(tm[m + 1] - ts[0]), 2),
+                     'flat_elapsed_s': round(flat, 2)})
     return rows
 
 
@@ -948,10 +1061,12 @@ def _track_temperature(details, rec, clock0, ts, fetch):
     return None if temp is None else (grid, temp)
 
 
-def _meta(day, race, pick, stated_mi, ratio, on_line, fused, limit):
+def _meta(day, race, pick, stated_mi, ratio, on_line, fused, limit, clock):
     """The event-level columns (``KEYS``) of one effort. ``ratio`` is the
     distance used over the watch's own; ``on_line`` whether it came from a
-    line (a course line, or a track's own loop) and not the scaled watch."""
+    line (a course line, or a track's own loop) and not the scaled watch;
+    ``clock`` the seconds the official time has over the watch's own from
+    start to finish."""
     label = (race['event'] if pd.notna(race['event'])
              and str(race['event']).strip() else None)
     loc = day.get('display_name')
@@ -965,6 +1080,7 @@ def _meta(day, race, pick, stated_mi, ratio, on_line, fused, limit):
             'logged_mi': float(day['miles']),
             'stated_mi': round(stated_mi, 3),
             'dist_adj_pct': round((ratio - 1.0) * 100.0, 2),
+            'clock_adj_s': round(clock, 1),
             'course': int(on_line),
             'fused': fused,
             'walk_limit_s': round(limit, 1),
@@ -1016,14 +1132,16 @@ def _measured_gate(paths):
 
 def iter_efforts(fetch_weather=False):
     """Yield one dict per effort: ``meta`` (the event-level columns) plus
-    its stream — ``ts``/``ds`` (activity-clock s, scaled distance m,
-    strictly increasing, blackouts already bridged), ``cum`` (the day's
+    its stream — ``ts``/``ds`` (the clock, 0 at the start and the official
+    time at the finish; distance m from the start to the finish, strictly
+    increasing, blackouts already bridged), ``cum`` (the day's
     vertical cumulants), ``hills`` (on the scaled axis), ``bad`` (the
     bridged blackout spans on the clock) and ``temp`` (the temperature
     series, or None; ``fetch_weather`` lets a missing one be fetched). For
     the profile whose data folder this run reads (``_profile``).
-    ``build`` turns these into the mile rows, the curve and the walks. Yields nothing without a watch cache /
-    elevation backfill to build from."""
+    ``build`` turns these into the split rows, the curve and the walks.
+    Yields nothing without a watch cache / elevation backfill to build
+    from."""
     runner, details = _profile()
     needed = [DATA_DIR / f for f in ('daily.csv', 'races.csv',
                                      'elevation_measured.csv',
@@ -1122,23 +1240,28 @@ def iter_efforts(fetch_weather=False):
             limit = _walk_limit(t, d, float(d[-1] - d[0]) / MI)
             if limit is None:
                 continue
+            # Standstills out: the last sample left is the finish — the
+            # first to reach the race's distance, or the recording's end.
             keep = np.concatenate(([True], np.diff(d) > 0))
             t, d = t[keep], d[keep]
             if len(t) < 2:
                 continue
             watch_m = max(p[0] for p in DEM.track_points(pick))
+            ratio = float(d[-1] - d[0]) / max(watch_m, 1e-9)
+            # ... which is the race's distance, at its official time.
+            d = (d - d[0]) * (float(race['distance_m']) / float(d[-1] - d[0]))
+            ts, bad, temp, clock = _official_clock(
+                t, float(race['time_sec']), [], _track_temperature(
+                    details, pick, clock0, t, fetch_weather))
             # Flat: no vertical, no hills — the flat-equivalent pace is the
             # pace.
             yield {'meta': _meta(day, race, pick,
-                                 float(race['distance_m']) / MI,
-                                 float(d[-1] - d[0]) / max(watch_m, 1e-9),
-                                 True, 0, limit),
-                   'ts': t, 'ds': d,
+                                 float(race['distance_m']) / MI, ratio,
+                                 True, 0, limit, clock),
+                   'ts': ts, 'ds': d,
                    'cum': (np.array([0.0, float(d[-1])]), np.zeros(2),
                            np.zeros(2)),
-                   'hills': [], 'bad': [],
-                   'temp': _track_temperature(details, pick, clock0, t,
-                                              fetch_weather)}
+                   'hills': [], 'bad': bad, 'temp': temp}
             continue
         recs = [pick]
         pts, lead = _day_stream(recs, dem_cache)
@@ -1147,8 +1270,8 @@ def iter_efforts(fetch_weather=False):
         ta = np.array([p[0] for p in pts])
         da = np.array([p[1] for p in pts])
         a = np.array([p[2] for p in pts])
-        # The pace stream: the stitched points plus each activity's
-        # altitude-less opening samples.
+        # The pace stream: the stitched points plus the activity's
+        # altitude-less opening and closing samples.
         t = np.concatenate([ta, [h[0] for h in lead]])
         raw = np.concatenate([da, [h[1] for h in lead]])
         order = np.argsort(t, kind='stable')
@@ -1167,7 +1290,7 @@ def iter_efforts(fetch_weather=False):
         own = np.ones(len(t), bool)
         if pinned is not None:
             # Distance from the course line: no scaling to apply.
-            fixed, bad, lead_s = pinned
+            fixed, bad, lead_s, (start, finish) = pinned
             if lead_s > 0:
                 # The watch was started after the gun (``course_lines.pin``):
                 # the gun becomes the first sample, at the course's start,
@@ -1176,7 +1299,18 @@ def iter_efforts(fetch_weather=False):
                 t = np.concatenate(([t[0] - lead_s], t))
                 rawm = np.concatenate(([rawm[0]], rawm))
                 fixed = np.concatenate(([0.0], fixed))
-                own = np.concatenate(([False], own))
+            if not finish > start:
+                continue
+            # The race: from the line's start point to its finish point
+            # (the recording's own end where it reaches neither), which are
+            # the two ends of the line's whole length.
+            t, rawm, fixed = _between(t, start, finish, rawm, fixed)
+            if not fixed[-1] > fixed[0]:
+                continue
+            fixed = (fixed - fixed[0]) * (course.total
+                                          / float(fixed[-1] - fixed[0]))
+            own = np.ones(len(t), bool)
+            own[0] = not lead_s > 0
             stated_mi = course.total / MI
             limit = _walk_limit(t, fixed, float(fixed[-1] - fixed[0]) / MI)
             k = 1.0
@@ -1259,54 +1393,71 @@ def iter_efforts(fetch_weather=False):
         t, d = t[keep], fixed[keep] * k
         if len(t) < 2:
             continue
-        # The whole activity is the effort.
+        # The effort: start to finish, on the official time.
+        ts, bad, temp, clock = _official_clock(
+            t, float(race['time_sec']), bad, _track_temperature(
+                details, pick, clock0, t, fetch_weather))
         yield {'meta': _meta(day, race, pick, stated_mi,
                              float(fixed[-1] - fixed[own][0]) * k
-                             / max(float(rawm[-1] - rawm[0]), 1e-9),
+                             / max(float(rawm[-1] - rawm[own][0]), 1e-9),
                              pinned is not None,
                              int(em.at[dte, 'fused'])
-                             if pd.notna(em.at[dte, 'fused']) else 0, limit),
-               'ts': t, 'ds': d, 'cum': cum, 'hills': hills, 'bad': bad,
-               'temp': _track_temperature(details, pick, clock0, t,
-                                          fetch_weather)}
+                             if pd.notna(em.at[dte, 'fused']) else 0, limit,
+                             clock),
+               'ts': ts, 'ds': d, 'cum': cum, 'hills': hills, 'bad': bad,
+               'temp': temp}
 
 
 def build(fetch_weather=False):
-    """(splits, curve, walks) frames — empty when there is nothing to build
-    from. ``fetch_weather`` lets a race's missing temperature series be
-    fetched (network)."""
+    """(mile splits, 5K splits, curve, walks) frames — empty when there is
+    nothing to build from. ``fetch_weather`` lets a race's missing
+    temperature series be fetched (network)."""
     params = engine_params()
-    rows, curve, walks = [], [], []
+    rows, fives, curve, walks = [], [], [], []
     for ef in iter_efforts(fetch_weather):
-        meta = ef['meta']
+        meta, ts, ds = ef['meta'], ef['ts'], ef['ds']
+        profile = _cost_profile(ds[0], ds[-1], ef['cum'], ef['hills'], params)
+        flat_t = _flat_clock(ts, ds, profile)
         per_second, crv, wlk = _effort_curve(
-            ef['ts'], ef['ds'], ef['cum'], ef['hills'], params, ef['bad'],
-            meta['walk_limit_s'], ef['temp'])
-        for row in _effort_rows(ef['ts'], ef['ds'], ef['cum'], ef['hills'],
-                                params, per_second):
-            rows.append({**meta, **row})
+            ts, ds, ef['cum'], ef['hills'], params, ef['bad'],
+            meta['walk_limit_s'], ef['temp'], profile)
         key = {'date': meta['date'], 'label_id': meta['label_id']}
+        # The curve's flat-equivalent clock at the finish.
+        meta = {**meta, 'flat_time_s': round(float(flat_t[-1]), 2)}
+        for step, name, out, head in ((MI, 'mile', rows, meta),
+                                      (SPLIT_5K_M, 'split', fives, key)):
+            out += [{**head, **row} for row in _effort_rows(
+                ts, ds, ef['cum'], ef['hills'], params, per_second, step,
+                name)]
+        # The two clocks where each point of the curve sits.
+        at = ds[0] + np.array([c['mi'] for c in crv]) * MI
+        for c, e, f in zip(crv, np.interp(at, ds, ts - ts[0]),
+                           np.interp(at, ds, flat_t)):
+            c.update(elapsed_s=round(float(e), 1),
+                     flat_elapsed_s=round(float(f), 1))
         curve += [{**key, **c} for c in crv]
         walks += [{**key, **w} for w in wlk]
     return (pd.DataFrame(rows, columns=COLUMNS),
+            pd.DataFrame(fives, columns=COLUMNS_5K),
             pd.DataFrame(curve, columns=CURVE_COLUMNS),
             pd.DataFrame(walks, columns=WALK_COLUMNS))
 
 
 def main():
-    table, curve, walks = build(fetch_weather=True)
+    table, fives, curve, walks = build(fetch_weather=True)
     if table.empty:
         print('[long_efforts] no efforts (no watch cache / elevation '
               'backfill?) — nothing written')
         return
     table.to_csv(OUT, index=False)
+    fives.to_csv(OUT_5K, index=False)
     curve.to_csv(OUT_CURVE, index=False)
     walks.to_csv(OUT_WALKS, index=False)
     ev = table.drop_duplicates(['date', 'label_id'])
-    print(f"[long_efforts] {len(ev)} races, {len(table)} miles, "
-          f"{len(curve)} curve points, {len(walks)} walks "
-          f"({walks['date'].nunique()} races) -> {OUT.name}, "
-          f"{OUT_CURVE.name}, {OUT_WALKS.name}")
+    print(f"[long_efforts] {len(ev)} races, {len(table)} mile splits, "
+          f"{len(fives)} 5K splits, {len(curve)} curve points, "
+          f"{len(walks)} walks ({walks['date'].nunique()} races) -> "
+          f"{OUT.name}, {OUT_5K.name}, {OUT_CURVE.name}, {OUT_WALKS.name}")
 
 
 if __name__ == '__main__':

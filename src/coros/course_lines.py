@@ -401,7 +401,7 @@ CORR_SMOOTH_S = 60.0        # Gaussian sigma of the watch -> course correction
 LATE_START_S = 30.0         # a watch is taken to have been started after the
                             # gun when the result runs this much longer than
                             # its own time to the finish point (2026-12-09:
-                            # 108 s for the one late start, 15 s at most over
+                            # 109 s for the one late start, 11 s at most over
                             # the 28 other races on a line — start/stop
                             # presses, a line's last metres)
 # Street snapping (a line that rests on ONE recording).
@@ -3030,26 +3030,43 @@ def pin(course, t, d, tf, lat, lon, result_s=None):
     """Course distance at each stream sample.
 
     ``t``/``d`` are the stream (clock s, the watch's non-decreasing distance
-    m), ``tf``/``lat``/``lon`` its fixes on the same clock; the clock's first
-    sample is the gun, at distance 0 — unless the race's result says the
-    watch was started late (below). Returns ``(pos, gaps, lead_s)``: the
-    course distance per sample, the ``[(t0, t1)]`` stretches covered at one
-    even pace because nothing inside them could be trusted, and how long the
-    race had been running at the first sample (0 for a watch started at the
-    gun). None when no stretch of the track holds the line.
+    m), ``tf``/``lat``/``lon`` its fixes on the same clock. Returns ``(pos,
+    gaps, lead_s, span)``: the course distance per sample; the ``[(t0, t1)]``
+    stretches covered at one even pace because nothing inside them could be
+    trusted; how long the race had been running at the first sample (0 for a
+    watch started by the gun); and the race on the watch's clock, ``(start,
+    finish)``. None when no stretch of the track holds the line.
+
+    THE RACE RUNS FROM THE LINE'S START POINT TO ITS FINISH POINT (Max,
+    2026-12-09: the page must conform to the official time). ``span`` is the
+    clock at which the watch's own fixes cross each of the two
+    (``_line_ends``) — a watch started in the corral, or left running past
+    the mat, is cut there — and, where they cross neither, the recording's
+    own end: its first sample, the last one that moved. The caller cuts the
+    stream at ``span`` and scales the clock between the two onto the
+    official time.
+
+    The finish is a place as good as any trusted fix, as the start always
+    was: a recording whose last trusted fix comes more than ``HOLE_S``
+    before it (the tunnel into Soldier Field: no fix for a minute, and the
+    watch's own distance 13 m and 73 m past the line's end at the finish in
+    the two recordings of it) has that last stretch returned as a gap, from
+    the fix to the finish point. Without this the stretch ran on the watch's
+    own increments, which is what the line exists to replace.
 
     A WATCH STARTED AFTER THE GUN (Max, 2026-12-09: "check the time at which
     Maddy crosses the finish point, count back to the watch's start time and
     place on the course, and fill in the missing start of the course with
-    the missing time"). ``result_s`` is the official time on this clock. The
-    time from the first sample to the finish point of the line (to the end
-    of the recording, if it stops before it) is the watch's own; what the
-    result has beyond it is how long before the first sample the gun went.
-    Past ``LATE_START_S`` the gun is put there: ``lead_s`` is that time, the
-    first sample sits down the course — where its fixes put it, or, when the
-    first trusted fix comes later, on one even pace from the gun to that fix
-    — and the stretch from the gun is returned as a gap (it begins before
-    ``t[0]``; the caller adds the gun as a sample).
+    the missing time"). ``result_s`` is the official time on this clock.
+    What it has beyond the watch's own time over ``span`` is how long before
+    the first sample the gun went. Past ``LATE_START_S``, for a watch whose
+    fixes never cross the start (it came on down the course), the gun is put
+    there: ``lead_s`` is that time, ``span`` starts at the gun, the first
+    sample sits down the course — where its fixes put it, or, when the first
+    trusted fix comes later, on one even pace from the gun to that fix — and
+    the stretch from the gun is returned as a gap (it begins before
+    ``t[0]``; the caller adds the gun as a sample). Any smaller difference
+    is the scaling's.
 
     The fixes are then matched to the line a second time, from that gun. The
     first match takes the first sample for the gun and looks for the opening
@@ -3065,45 +3082,96 @@ def pin(course, t, d, tf, lat, lon, result_s=None):
     out = _pin_from(course, t, d, tf, lat, lon, float(t[0]))
     if out is None:
         return None
-    pos, gaps, first = out
-    lead = _missing_start(course, t, pos, first, result_s)
+    pos, gaps, first, last, ends = out
+    lead, span = _missing_start(t, pos, first, ends, result_s)
     if lead > 0.0:
         again = _pin_from(course, t, d, tf, lat, lon, float(t[0]) - lead)
         if again is not None:
-            lead2 = _missing_start(course, t, again[0], again[2], result_s)
+            lead2, span2 = _missing_start(t, again[0], again[2], again[4],
+                                          result_s)
             if lead2 > 0.0:
-                (pos, gaps, first), lead = again, lead2
+                (pos, gaps, first, last, ends) = again
+                lead, span = lead2, span2
         if first > 0:
             # No trusted fix at the first sample: one even pace from the gun
             # to the first trusted fix.
-            span = slice(0, first + 1)
-            pos[span] = (pos[first] * (t[span] - t[0] + lead)
+            head = slice(0, first + 1)
+            pos[head] = (pos[first] * (t[head] - t[0] + lead)
                          / (t[first] - t[0] + lead))
         gaps.append((float(t[0]) - lead, float(t[first])))
-    return pos, gaps, lead
+        span = (float(t[0]) - lead, span[1])
+    if span[1] - t[last] > HOLE_S:
+        # Nothing trusted up to the finish: one even pace to the finish
+        # point from the last fix that was.
+        tail = t > t[last]
+        pos[tail] = np.interp(t[tail], [t[last], span[1]],
+                              [min(pos[last], course.total), course.total])
+        gaps.append((float(t[last]), span[1]))
+    return pos, gaps, lead, span
 
 
-def _missing_start(course, t, pos, first, result_s):
-    """How long before the first sample the gun went, by the result: the
-    official time less the watch's own time to the line's finish point (to
-    the end of the recording, if it stops before it). 0 unless that is past
-    ``LATE_START_S`` and the first sample is down the course."""
-    if result_s is None:
-        return 0.0
-    # The finish point on the watch's clock, counted back by the result.
-    end = min(float(course.total), float(pos[-1]))
-    j = int(np.argmax(pos >= end))
-    cross = float(t[j])
-    if j > 0 and pos[j] > pos[j - 1]:
-        cross -= ((pos[j] - end) / (pos[j] - pos[j - 1])
-                  * (t[j] - t[j - 1]))
-    missing = float(result_s) - (cross - float(t[0]))
-    return missing if missing > LATE_START_S and pos[first] > 0 else 0.0
+def _line_ends(course, tf, lat, lon, s, ok):
+    """(start, finish): the clock at which the fixes cross the line's start
+    point and its finish point, None for one they never cross — a first fix
+    already down the course, a last one short of the finish.
+
+    Only the fixes ``ok`` that the match ``s`` puts on the line's first /
+    last ``FINISH_HEAD_M`` are read, each by how far along the line's own
+    direction there it is from the end point. The start is crossed between
+    the LAST of them behind it and the fix that follows (a watch started
+    early stands in the corral, and wanders, before it goes); the finish
+    between the FIRST of them past it and the fix before."""
+    fx, fy = _xy(lat, lon, course.lat0)
+    n = max(int(np.searchsorted(course.s, FINISH_HEAD_M)), 1)
+
+    def along(a, b, o, past):
+        ux, uy = course.x[b] - course.x[a], course.y[b] - course.y[a]
+        return (((fx - course.x[o]) * ux + (fy - course.y[o]) * uy)
+                / max(float(np.hypot(ux, uy)), 1e-9) - past)
+
+    start = finish = None
+    a0 = along(0, n, 0, 0.0)
+    behind = np.flatnonzero(ok & (s <= FINISH_HEAD_M) & (a0 < 0))
+    if len(behind) and behind[-1] + 1 < len(tf):
+        i = int(behind[-1])
+        start = float(tf[i] + (0.0 - a0[i]) / max(a0[i + 1] - a0[i], 1e-9)
+                      * (tf[i + 1] - tf[i]))
+        start = min(start, float(tf[i + 1]))
+    # The line's last vertex stops a step short of its whole length.
+    a1 = along(-1 - n, -1, -1, course.total - float(course.s[-1]))
+    over = np.flatnonzero(ok & (s >= course.total - FINISH_HEAD_M)
+                          & (a1 >= 0))
+    if len(over) and over[0] > 0:
+        j = int(over[0])
+        finish = float(tf[j] - a1[j] / max(a1[j] - a1[j - 1], 1e-9)
+                       * (tf[j] - tf[j - 1]))
+        finish = max(finish, float(tf[j - 1]))
+    return start, finish
+
+
+def _missing_start(t, pos, first, ends, result_s):
+    """(lead, span). ``span`` is the race on the watch's clock: the line's
+    start point to its finish point where the fixes cross them (``ends``),
+    the recording's own end where they do not — its first sample, the last
+    one that moved. ``lead`` is how long before the first sample the gun
+    went, by the result: the official time less the watch's own time over
+    ``span`` — 0 unless that is past ``LATE_START_S`` and the fixes never
+    cross the start, the first sample placed down the course."""
+    start, finish = ends
+    moved = np.flatnonzero(np.diff(pos) > 0)
+    last = float(t[moved[-1] + 1]) if len(moved) else float(t[-1])
+    span = (float(t[0]) if start is None else start,
+            last if finish is None else min(finish, float(t[-1])))
+    if result_s is None or start is not None or not pos[first] > 0:
+        return 0.0, span
+    missing = float(result_s) - (span[1] - span[0])
+    return (missing if missing > LATE_START_S else 0.0), span
 
 
 def _pin_from(course, t, d, tf, lat, lon, gun):
     """``pin`` for a gun at clock ``gun``: (pos, gaps, index of the first
-    sample placed by a trusted fix), the stretch before that sample run from
+    sample placed by a trusted fix, of the last, the fixes' crossings of the
+    line's two ends — ``_line_ends``), the stretch before the first run from
     distance 0 at ``t[0]``. None when no stretch of the track holds the
     line."""
     s, xt = course.match(tf, lat, lon, t0=gun, tol=STEADY_REACH_M)
@@ -3164,7 +3232,7 @@ def _pin_from(course, t, d, tf, lat, lon, gun):
         gaps.append((float(t[i - 1]), float(t[j])))
     pos = np.interp(t, t[known], pos[known])        # one even pace per gap
     pos = np.maximum.accumulate(np.maximum(pos, 0.0))
-    return pos, gaps, first
+    return pos, gaps, first, last, _line_ends(course, tf, lat, lon, s, ok)
 
 
 # ── driver ──────────────────────────────────────────────────────────────

@@ -13,6 +13,11 @@
 // hoverable, its axes fit its own races, and a race hidden at one distance is
 // still hidden on coming back to it.
 //
+// Three views (mile splits / 5K splits / continuous), each with its own pace
+// axis; Cumulative time puts all three on one time axis, every line running
+// from the start to the race's official time, the hover reading the line
+// that is drawn.
+//
 // Needs `python -m src.coros.long_efforts && python src/plots/plot_long_efforts.py`
 // first; skips when the page is absent.
 
@@ -115,8 +120,12 @@ test('the distance switch shows one distance at a time', async ({ page }) => {
   const all = await distances(page);
   test.skip(all.length < 2, 'one distance: no switch');
   const E = await page.evaluate(() => (window as any).__PLOT_LE.events.map(
-    (e: any) => ({ date: e.date, cls: e.cls, last: e.mile[e.mile.length - 1] })));
-  for (const view of ['mile', 'curve']) {
+    (e: any) => ({ date: e.date, cls: e.cls,
+                   // The last point each view draws: a whole split's end, or
+                   // the curve's finish.
+                   last: { mile: e.mile[e.mwhole - 1], k5: e.kx[e.kwhole - 1],
+                           curve: e.mile[e.mile.length - 1] } })));
+  for (const view of ['mile', 'k5', 'curve']) {
     await page.click(`#le-view-${view}`);
     for (const cls of all) {
       await pick(page, cls);
@@ -127,9 +136,9 @@ test('the distance switch shows one distance at a time', async ({ page }) => {
       expect(got.drawn).toEqual(want);
       expect(got.listed).toEqual(want);
       // The axis fits this distance's races, not the longest on the page.
-      const far = Math.max(...own.map((e: any) => e.last));
+      const far = Math.max(...own.map((e: any) => e.last[view]));
       expect(got.xmax).toBeGreaterThan(far);
-      expect(got.xmax).toBeLessThan(far + 1);
+      expect(got.xmax).toBeLessThan(far + (view === 'k5' ? 2 : 1));
     }
   }
   // The recency strip carries the distance's own dates.
@@ -147,25 +156,216 @@ test('nothing drawn is off the pace axis, at any distance or view', async ({ pag
   await ready(page);
   for (const cls of await distances(page)) {
     await pick(page, cls);
-    for (const view of ['mile', 'curve']) {
+    for (const view of ['mile', 'k5', 'curve']) {
       await page.click(`#le-view-${view}`);
       await page.waitForTimeout(500);
       // Both the measured and the flat-equivalent values, in seconds per
-      // mile; a walk's cells carry the level of its bridge.
+      // mile; a walk's cells carry the level of its bridge. The 5K view's
+      // axis is per 5K (Max, 2026-12-09).
+      expect(await page.evaluate(() => (document.querySelector('.plotly-graph-div') as any)
+        ._fullLayout.yaxis.title.text)).toBe(view === 'k5' ? 'Pace (min/5K)' : 'Pace (min/mi)');
       const off = await page.evaluate(([c, v]) => {
         const gd = document.querySelector('.plotly-graph-div') as any;
-        const [a, b] = gd._fullLayout.yaxis.range.map((m: number) => m * 60);
+        const per = v === 'k5' ? (window as any).__PLOT_LE.k5mi : 1;
+        const [a, b] = gd._fullLayout.yaxis.range.map((m: number) => m * 60 / per);
         const lo = Math.min(a, b), hi = Math.max(a, b);
         const bad: string[] = [];
         for (const e of (window as any).__PLOT_LE.events) {
           if (e.cls !== c) continue;
-          const all = v === 'curve' ? e.craw.concat(e.cflat) : e.raw.concat(e.flat);
+          // Whole splits only: the stretch left to the finish is not drawn
+          // as a pace.
+          const all = v === 'curve' ? e.craw.concat(e.cflat)
+            : v === 'k5' ? e.kraw.slice(0, e.kwhole).concat(e.kflat.slice(0, e.kwhole))
+            : e.raw.slice(0, e.mwhole).concat(e.flat.slice(0, e.mwhole));
           if (all.some((s: number) => s < lo - 1e-6 || s > hi + 1e-6)) bad.push(e.date);
         }
         return bad;
       }, [cls, view]);
       expect(off, `${cls} ${view}`).toEqual([]);
     }
+  }
+});
+
+test('the three view buttons fit the controls box on one row', async ({ page }) => {
+  await ready(page);
+  const fit = await page.evaluate(() => {
+    const row = document.querySelector('#le-controls .rp-btn-row') as HTMLElement;
+    const btns = Array.from(row.querySelectorAll('button')) as HTMLElement[];
+    const box = document.getElementById('le-controls')!.getBoundingClientRect();
+    return { n: btns.length,
+             oneRow: new Set(btns.map((b) => Math.round(b.getBoundingClientRect().top))).size,
+             cut: btns.filter((b) => b.scrollWidth > b.clientWidth
+                                     || b.getBoundingClientRect().height > 30).length,
+             inside: btns.every((b) => b.getBoundingClientRect().right <= box.right + 0.5) };
+  });
+  expect(fit).toEqual({ n: 3, oneRow: 1, cut: 0, inside: true });
+});
+
+test('the split tables run to the finish; as a pace only whole splits are drawn',
+     async ({ page }) => {
+  await ready(page);
+  // The stretch left to the finish, shorter than a split, is not drawn as a
+  // pace in either split view (Max, 2026-12-09): a half marathon's line ends
+  // at mile 13 and at 20K.
+  for (const cls of await distances(page)) {
+    await pick(page, cls);
+    for (const view of ['mile', 'k5']) {
+      await page.click(`#le-view-${view}`);
+      await page.waitForTimeout(500);
+      const off = await page.evaluate(([c, v]) => {
+        const gd = document.querySelector('.plotly-graph-div') as any;
+        const S = (window as any).__PLOT_LE;
+        const step = v === 'k5' ? 5000 / 1609.344 : 1;
+        const out: string[] = [];
+        for (const t of gd.data) {
+          if (!t.meta || t.meta.role !== 'effort') continue;
+          const e = S.events[t.meta.idx];
+          if (e.cls !== c) continue;
+          const [x, len, whole] = v === 'k5' ? [e.kx, e.klen, e.kwhole]
+                                             : [e.mile, e.mlen, e.mwhole];
+          if (t.x.length !== whole) out.push(e.date + ' points');
+          if (whole < x.length - 1) out.push(e.date + ' more than one short split');
+          if (len.slice(0, whole).some((l: number) => l < step - 0.001)) out.push(e.date + ' short split drawn');
+          // Drawn per mile; the 5K view per 5K: a 5K split sits at its own time.
+          const raw = v === 'k5' ? e.kraw : e.raw, per = v === 'k5' ? S.k5mi : 1;
+          if (t.y.some((y: number, j: number) => Math.abs(y * 60 - raw[j] * per) > 0.05)) out.push(e.date + ' y');
+          if (whole < x.length && !(len[whole] < step - 0.001)) out.push(e.date + ' whole split left out');
+        }
+        return out;
+      }, [cls, view]);
+      expect(off, `${cls} ${view}`).toEqual([]);
+    }
+  }
+  const bad = await page.evaluate(() => {
+    const out: string[] = [];
+    for (const e of (window as any).__PLOT_LE.events) {
+      for (const [x, len, raw, el] of [[e.mile, e.mlen, e.raw, e.mel],
+                                       [e.kx, e.klen, e.kraw, e.kel]]) {
+        const n = x.length;
+        // Ends at the race's distance and official time; the split lengths
+        // add up to it; each split's time is the step of the clock.
+        if (Math.abs(x[n - 1] - e.stated_mi) > 0.006) out.push(e.date + ' end');
+        if (Math.abs(el[n - 1] - e.time_s) > 0.011) out.push(e.date + ' time');
+        const sum = len.reduce((a: number, b: number) => a + b, 0);
+        if (Math.abs(sum - x[n - 1]) > 0.002) out.push(e.date + ' lengths');
+        for (let j = 0; j < n; j++) {
+          const step = el[j] - (j ? el[j - 1] : 0);
+          if (Math.abs(step - raw[j] * len[j]) > 0.5) out.push(e.date + ' split ' + j);
+        }
+      }
+    }
+    return out;
+  });
+  expect(bad).toEqual([]);
+});
+
+test('cumulative time: every line runs from the start to the official time, in every view',
+     async ({ page }) => {
+  await ready(page);
+  await page.check('#le-controls input[data-lecum]');
+  for (const cls of await distances(page)) {
+    await pick(page, cls);
+    for (const norm of [false, true]) {
+      await page.setChecked('#le-controls input[data-lenorm]', norm);
+      for (const view of ['mile', 'k5', 'curve']) {
+        await page.click(`#le-view-${view}`);
+        await page.waitForTimeout(500);
+        const got = await page.evaluate(([c, flat]) => {
+          const gd = document.querySelector('.plotly-graph-div') as any;
+          const S = (window as any).__PLOT_LE;
+          const [lo, hi] = gd._fullLayout.yaxis.range;
+          const bad: string[] = [];
+          for (const t of gd.data) {
+            if (!t.meta || t.meta.role !== 'effort') continue;
+            const e = S.events[t.meta.idx];
+            if (e.cls !== c) { if (t.x.length) bad.push(e.date + ' drawn'); continue; }
+            const n = t.y.length;
+            if (t.x[0] !== 0 || t.y[0] !== 0) bad.push(e.date + ' start');
+            if (Math.abs(t.x[n - 1] - e.stated_mi) > 0.006) bad.push(e.date + ' end');
+            // Measured: the official time exactly. Flat-equivalent: within
+            // a few percent of it.
+            const end = t.y[n - 1] * 60;
+            if (flat ? Math.abs(end / e.time_s - 1) > 0.05
+                     : Math.abs(end - e.time_s) > 0.011) bad.push(e.date + ' time');
+            for (let j = 1; j < n; j++) {
+              if (t.y[j] === null || !(t.y[j] > t.y[j - 1])) { bad.push(e.date + ' falls'); break; }
+            }
+            if (t.y.some((v: number) => v < lo || v > hi)) bad.push(e.date + ' off axis');
+          }
+          // No dotted walk bridges: a walk is a steeper stretch of the line.
+          const bridges = gd.data.filter((t: any) => t.meta && t.meta.role === 'walks'
+                                                     && t.x.length).length;
+          return { bad, bridges, up: lo < hi, title: gd._fullLayout.yaxis.title.text };
+        }, [cls, norm] as [string, boolean]);
+        expect(got, `${cls} ${view} norm=${norm}`).toEqual(
+          { bad: [], bridges: 0, up: true, title: 'Time (h:mm)' });
+      }
+    }
+  }
+  // Off again: pace, faster at the top.
+  await page.uncheck('#le-controls input[data-lecum]');
+  await page.waitForTimeout(500);
+  const back = await page.evaluate(() => {
+    const fl = (document.querySelector('.plotly-graph-div') as any)._fullLayout;
+    return { down: fl.yaxis.range[0] > fl.yaxis.range[1], title: fl.yaxis.title.text };
+  });
+  expect(back).toEqual({ down: true, title: 'Pace (min/mi)' });
+});
+
+test('the hover reads the split under it: 5K splits, and the cumulative line',
+     async ({ page }) => {
+  await ready(page);
+  await page.click('#le-view-k5');
+  await page.waitForTimeout(600);
+  const tip = page.locator('.rp-tooltip').first();
+  // The second 5K split of the first race on screen, alone on the plot.
+  await page.locator('#le-legend .legend-item:visible').first().dblclick();
+  await page.waitForTimeout(500);
+  const spot = (cum: boolean) => page.evaluate((c) => {
+    const gd = document.querySelector('.plotly-graph-div') as any;
+    const S = (window as any).__PLOT_LE;
+    const t = gd.data.find((d: any) => d.meta && d.meta.role === 'effort'
+                                       && d.x.length && d.visible !== 'legendonly');
+    const e = S.events[t.meta.idx];
+    const fl = gd._fullLayout, r = gd.getBoundingClientRect();
+    return { x: r.left + fl.xaxis._offset + fl.xaxis.c2p(e.kx[1]),
+             y: r.top + fl.yaxis._offset + fl.yaxis.c2p((c ? e.kel[1] : e.kraw[1] * S.k5mi) / 60),
+             date: e.date };
+  }, cum);
+  let at = await spot(false);
+  await page.mouse.move(at.x, at.y);
+  await page.waitForTimeout(300);
+  await expect(tip).toContainText(at.date);
+  await expect(tip).toContainText('5K–10K');
+  await expect(tip).toContainText('Split time');
+  await expect(tip).toContainText('Split time (flat)');
+  await expect(tip).toContainText('Elapsed (flat)');
+  await page.mouse.move(5, 5);
+  await page.check('#le-controls input[data-lecum]');
+  await page.waitForTimeout(600);
+  at = await spot(true);
+  await page.mouse.move(at.x, at.y);
+  await page.waitForTimeout(300);
+  await expect(tip).toContainText('5K–10K');
+  // The stretch left to the finish, on the cumulative line only: the hover
+  // reads the finish and its clocks, never a pace.
+  const fin = await page.evaluate(() => {
+    const gd = document.querySelector('.plotly-graph-div') as any;
+    const S = (window as any).__PLOT_LE;
+    const t = gd.data.find((d: any) => d.meta && d.meta.role === 'effort'
+                                       && d.x.length && d.visible !== 'legendonly');
+    const e = S.events[t.meta.idx], n = e.kx.length - 1;
+    const fl = gd._fullLayout, r = gd.getBoundingClientRect();
+    return { x: r.left + fl.xaxis._offset + fl.xaxis.c2p(e.kx[n]),
+             y: r.top + fl.yaxis._offset + fl.yaxis.c2p(e.kel[n] / 60),
+             short: e.kwhole < e.kx.length };
+  });
+  if (fin.short) {
+    await page.mouse.move(5, 5);
+    await page.mouse.move(fin.x, fin.y);
+    await page.waitForTimeout(300);
+    await expect(tip).toContainText('At mile');
+    await expect(tip).not.toContainText('Pace');
   }
 });
 

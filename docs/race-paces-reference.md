@@ -25,7 +25,7 @@ of settled decisions.
 courses/index.csv + courses/*.csv     TRACKED: the reviewed course lines
 courses/departures/<runner>/<date>.csv  TRACKED: where a runner left a course
 run_pipeline.sh: race_paces step      python -m src.coros.long_efforts
-  (watch profiles: build_profiles.py   -> <data dir>/long_effort_{splits,curve,walks}.csv
+  (watch profiles: build_profiles.py   -> <data dir>/long_effort_{splits,5k,curve,walks}.csv
    build_coros_data, same command)
 run_plots.sh: plot_long_efforts       -> <output dir>/race_paces.html
 ```
@@ -61,6 +61,44 @@ tables, and the tab stays hidden.
   unbroken from the gun for 18 miles; North Shore Classic 2026 (one 1 s
   press) was out for it. There is no minimum length any more: the activity
   nearest the race's distance is the race.
+- **Start to finish, on the official time** (Max, 2026-12-09: "It must
+  conform to the race's official time"). One rule for every race, naming no
+  race and no runner:
+  - On a course line the race runs from the line's start point to its
+    finish point, read off the watch's own fixes (`course_lines._line_ends`:
+    the last fix behind the start and the one after it, the first fix past
+    the finish and the one before it). A watch started in the corral or left
+    running past the mat is cut there. Where the fixes cross neither, the
+    end is the recording's own: its first sample, the last one that moved.
+    A race with no line, and a track race, run from the recording's first
+    sample to its last that moved (a track race: to the first sample at the
+    race's distance).
+  - Between those two points the positions are stretched onto the line's
+    whole length and the clock is scaled onto the official time, so every
+    race starts at 0 and ends at its distance and its result exactly.
+    `clock_adj_s` in the splits table is what the scaling added: the
+    official time less the watch's own. Over the 33 + 4 races it is 11.1 s
+    for Boston 2021 and within 4.6 s for every other (0.25% of the race at
+    most). The official time runs through a button pause; the 1 s or so of
+    the two races that have one is scaled in with the rest.
+  - The stream now includes the watch's closing samples, which carry
+    distance but no altitude (1-17 s in every race; they were dropped with
+    the elevation stream's, and Craft Classic 2023 ended 78 m short for it).
+  - **The finish is a place as good as any trusted fix.** Where the last
+    trusted fix comes more than 10 s (`HOLE_S`) before the finish, the
+    stretch from it to the finish point is covered at one even
+    grade-adjusted pace and counted as bridged, like any other stretch
+    without a fix — it used to run on the watch's own distance. The one
+    place it acts is the tunnel into Soldier Field (no fix for a minute):
+    the watch's own distance was 13 m (Max) and 73 m (Maddy) past the
+    line's end at the finish. Their last 0.21 mi now reads 5:46 and 9:17
+    per mile.
+  - Against the tables before it, a mile's pace moved 8.1 s at most (mile 1
+    of Boston 2021 and of Maddy's Soldier Field, both recordings that began
+    before the start point), 5.1 s at most otherwise.
+  - Not guarded: a recording that stops far short of the finish would be
+    stretched onto the whole course. None does (the furthest ends 32 m
+    short).
 - **A time trial with any pause is out** (Max, 2026-12-09: "A time trial's
   logged time is the watch's, so pauses do make it invalid. Anything labeled
   time trial with any pause should not be on the graph"). Matched on the
@@ -74,7 +112,8 @@ tables, and the tab stays hidden.
   reaches the line's finish point (the end of the recording, if it stops
   before it); what the official result has beyond the watch's time to there
   is how long before the first sample the gun went. Past `LATE_START_S`
-  (30 s) the gun is put there: it becomes the first sample at course
+  (30 s), for a watch whose fixes never cross the start point (it came on
+  down the course), the gun is put there: it becomes the first sample at course
   distance 0, the watch's first sample sits down the course, and the missing
   start is covered in the missing time — one even grade-adjusted pace from
   the gun to the first trusted fix, drawn and counted as bridged time like
@@ -83,15 +122,16 @@ tables, and the tab stays hidden.
   for the gun and looks for the opening fixes only as far along as could
   have been run since, so a watch that came on down the course has real
   fixes left out until the search reaches them. Only on a course line, and
-  only Maddy's North Shore Classic 2026-05-31 so far: 108 s missing, the
-  watch came on about 280 m down the course, mile 1 reads 9:20 (it read 7:32
+  only Maddy's North Shore Classic 2026-05-31 so far: 109 s missing, the
+  watch came on about 280 m down the course, mile 1 reads 9:21 (it read 7:32
   with those 340 m squeezed into 28 s). Checked 2026-12-09 against the
   race's official split clock times (the watch came on 109 s after Maddy's
   chip start; mile 1 from them is 9:21) and against the barometer, which
   follows the terrain along the line and puts Maddy within about 20 m of
   the pinned positions on the first hill, 450-700 m. Over the 28 other
-  races on a line the difference is 15 s at most — start and stop presses,
-  a line's last metres — which is why there is a floor.
+  races on a line the difference is 11 s at most — start and stop presses,
+  a line's last metres — which is why there is a floor; under it the
+  difference is the clock scaling's (above).
 - **Track races** (surface `Track`; Max, 2026-12-09): the track is one
   400 m loop and the race's own laps lock it (`_track_laps`) — distance =
   400 m × laps run since the first fix, in Track mode or run mode alike;
@@ -372,6 +412,35 @@ tables, and the tab stays hidden.
   smoothed on its own (sigma 120 s), so a walk's edge behaves like a race's
   start or end.
 - **Both drawn curves** (pace, flat-equivalent) use the same smoothing.
+- **Splits** (`_effort_rows`): miles (`long_effort_splits.csv`) and 5 km
+  (`long_effort_5k.csv`), cut from the start. The last row is the stretch
+  left to the finish, shorter than a split — `len_mi` is its length,
+  `pace_s` is per mile whatever the length. A remainder under 1% of a split
+  (`SPLIT_MIN_FRAC`) is no row of its own: the one before it runs to the
+  finish (a 10K line of 9,999 m has two 5K splits, not three).
+- **The stretch left to the finish is never drawn as a pace** (Max,
+  2026-12-09), in either split view: the pace lines end at the last whole
+  split, as they did before Cumulative time (a half marathon's at mile 13
+  and at 20K). The row stays in the tables for the cumulative line, which
+  it takes to the official time. Why: on its own a half marathon's 0.11 mi
+  read 4:15/mi (4:11 flat) for Tom King 2023, a race without a line whose
+  recorded course Max checked on a map and found right. It lasts about
+  30 s, where one second is 9-10 s/mi. The raw recordings of four of his
+  nine half marathons read 4:00-4:32/mi over their last 10 s (distance
+  counter; fixes and the watch's pace field agree, all one receiver), which
+  Max rules out for himself (nothing faster than 4:30/mi in a race longer
+  than a mile), and every recording closes on rows that jump 9-13 m in a
+  second. Not checked against a second sensor (cadence is not in the
+  cache). A 0.2 mi minimum length (the remainder joined to the mile before
+  it) was built and retracted the same day.
+- **The two clocks.** `elapsed_s` is the official clock at a split's end or
+  a curve cell; `flat_elapsed_s` its flat-equivalent. Each view's flat clock
+  is the running sum of what that view shows — the mile splits' own
+  flat-equivalent times, the 5K splits' own, and for the curve each second
+  over (1 + its grade cost) (`_flat_clock`). The grade engine is not linear
+  in the window it is given, so the three totals differ: a median 3 s over
+  Max's 33 races, 49 s at most (Boston 2021: 3:09:21 by miles, 3:09:10 by
+  5K, 3:08:32 on the curve, for a 3:09:47 race).
 
 ## The page
 
@@ -384,11 +453,27 @@ tables, and the tab stays hidden.
   distance has no switch. A race hidden in the legend stays hidden when the
   switch comes back to its distance. The page opens on the first distance
   that has a race.
-- **Views.** Mile splits (default) and Continuous. Lines only, no markers in
-  either: gridlines mark the miles and a dip shows a walk. In Continuous a
-  walk is a dotted L bridging the running either side (across at the slower
-  end, then up to the other). "Normalize elevation" switches to
-  flat-equivalent pace.
+- **Views.** Mile splits (default), 5K splits and Continuous (Max,
+  2026-12-09; the controls box is 290 px wide to hold the three buttons —
+  `CONTROLS_WIDTH`). Lines only, no markers in any: gridlines mark the
+  miles and a dip shows a walk. A split is drawn at its END (mile 1 at 1, the
+  first 5K at 5K); the stretch left to the finish is not drawn (`mwhole` /
+  `kwhole` count each race's whole splits, and the pace axes fit those). The 5K view keeps
+  the mile axis underneath and labels it every 5 km; its pace axis is
+  min/5K (Max, 2026-12-09 — the one place a pace is not per mile; `k5mi` in
+  the payload), so a 5K split sits at its own time. In Continuous a walk is a dotted L bridging the running either side
+  (across at the slower end, then up to the other). "Normalize elevation"
+  switches to flat-equivalent pace.
+- **Cumulative time** (checkbox under Normalize elevation; Max, 2026-12-09).
+  The y-axis becomes the time since the start (h:mm, zero at the bottom) in
+  all three views, on one time axis and one x-range per distance, so the
+  views can be compared. Every line starts at (0, 0) and ends at the race's
+  distance and official time; the split views put a point at each split's
+  end and at the finish (the only place the stretch left to the finish is
+  drawn), the curve at each cell plus the finish. The curve is unbroken there:
+  a walk is a steeper stretch, with no dotted bridge. With Normalize
+  elevation it is the flat-equivalent clock ("The two clocks" above). At
+  full scale the lines are close to straight; it is a view to zoom into.
 - **Colour by** (Recovery's dropdown; label "Color by:"). Location (default):
   the city's Locations-tab colour, a city's latest race in that colour and its
   earlier ones darker. Recency: the Dashboard's gold and log-warp, with a much
@@ -406,10 +491,17 @@ tables, and the tab stays hidden.
   line is closer. It is outlined in white by copying its drawn SVG (solid
   lines only) on top — never a Plotly restyle.
 - **Tooltip.** Event; date · city-state; mile, pace, flat-equivalent,
-  gain/loss (mile view), temperature; "Walking" with its duration on a mile
-  that has some (mile view), or Pace = "Walking" inside a walk (Continuous);
-  then distance and race time. No provenance notes (GPS, course line,
-  distance or grade adjustment, barometer).
+  gain/loss (split views), temperature; "Walking" with its duration on a
+  split that has some (split views), or Pace = "Walking" inside a walk
+  (Continuous); "Elapsed" and "Elapsed (flat)", the two clocks at that
+  point, in every view; then distance and race time. A 5K split is named by
+  its ends ("15K–20K") and shows "Split time" and "Split time (flat)", the
+  two values its min/5K axis draws, above the per-mile paces. The finish's Elapsed is
+  the result as it was entered. With Cumulative time on, the start point
+  and every view's finish point have a tooltip of their own ("At mile" and
+  the two clocks; the stretch left to the finish has no pace anywhere). No
+  provenance notes (GPS, course line, distance or grade adjustment,
+  barometer).
 
 ## Settled — do not re-propose
 

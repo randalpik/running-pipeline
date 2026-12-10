@@ -1,17 +1,25 @@
 // Race Paces: distance switch (marathon / half marathon / 10K), view switch
-// (mile splits / continuous curve), elevation normalization, colour-by,
-// nearest-line hover.
+// (mile splits / 5K splits / continuous curve), elevation normalization,
+// cumulative time, colour-by, nearest-line hover.
 //
 // window.__PLOT_LE = {
-//   events: [{ title, date, cls, city, time, stated_mi,
-//              colors: {recency, location}, temp, mtemp[], ctemp[],
-//              mile[], raw[], flat[], gain[], loss[], walk[],
-//              cx[], craw[], cflat[], cwalk[] }],
+//   events: [{ title, date, cls, city, time, stated_mi, time_s, flat_s,
+//              colors: {recency, location}, temp, mtemp[], ktemp[], ctemp[],
+//              mile[], mlen[], raw[], flat[], gain[], loss[], walk[],
+//              mel[], mfel[], mwhole, kwhole,
+//              kx[], klen[], kraw[], kflat[], kgain[], kloss[], kwalk[],
+//              kel[], kfel[],
+//              cx[], craw[], cflat[], cwalk[], cel[], cfel[] }],
 //   classes: { <cls>: { label,
-//                       axis:   { mile, curve },  // {range, tickvals, ticktext}
-//                       xrange: { mile: [lo, hi], curve: [lo, hi] },
+//                       axis:   { mile, k5, curve },  // pace axis per view:
+//                                                     // {range, tickvals, ticktext}
+//                                                     // (min/mi; k5: min/5K)
+//                       cum:    the time axis of Cumulative time, likewise,
+//                       xrange: { mile: [lo, hi], k5: [lo, hi], curve: [lo, hi] },
+//                       k5ticks: { vals[], text[] },  // 5K, 10K, ... (in mi)
 //                       ticks:  [[0, text], [1, text]] } },  // recency strip
 //   klass:  the distance the page opens on,
+//   k5mi:   miles in 5 km (the 5K view draws its paces per 5K),
 //   style:  { width, lift, halo },   // px: line; hovered line's extra width
 //                                    // and white outline either side
 //   color:  { default, temp: { t0, step, colors[], nodata } }
@@ -25,9 +33,12 @@
 // recency strip's end dates.
 // Each race has two fixed traces, meta.idx mapping both to events[idx]: its
 // line (meta.role 'effort') and, for the curve view, its walks (role 'walks',
-// dotted). Lines only — no markers in either view. Paces are SECONDS per mile
+// dotted). Lines only — no markers in any view. Paces are SECONDS per mile
 // (measured / flat-equivalent); the traces plot minutes. Mile view: mile[]
-// against raw[]/flat[], walk[] the seconds of each mile spent walking. Curve
+// (each split's END, mi — the last one may be what was left to the finish,
+// mlen[] its length; mwhole counts the whole ones, the only ones drawn as a
+// pace) against raw[]/flat[], walk[] the seconds of each split spent
+// walking. 5K view: the same arrays under k (kx[] ...), cut every 5 km. Curve
 // view: cx[] (position, mi) against craw[]/cflat[] (smoothed running pace),
 // cwalk[] a 0-1 flag: 1 where Max was slower than twice the race's average
 // pace, a walk or stop. The line is broken there and the walks trace bridges
@@ -35,6 +46,15 @@
 // the other. A walk cell (cwalk) carries that level as its pace, so the hover
 // finds the bridge where it is drawn. stated_mi is the race's distance, time
 // its result as entered (already formatted).
+//
+// CUMULATIVE TIME (input[data-lecum]): the y-axis is the time since the start
+// (minutes on the axis, labelled h:mm) and every view draws it against the
+// same x: mel[]/kel[]/cel[] are the clock (s) at each split's end / each
+// curve cell, mfel[]/kfel[]/cfel[] its flat-equivalent (Normalize elevation).
+// Each line starts at (0, 0) and ends at the finish: the last split's end,
+// and for the curve — whose cells stop short of it — a point added at the
+// race's distance and time_s (flat_s when normalized). The curve is drawn
+// unbroken there: a walk is a steeper stretch, not a gap.
 //
 // COLOUR (the select[data-colorby] dropdown; the shared color_by.js keeps the
 // strip above it in step). 'recency' and 'location' are one colour per race
@@ -72,6 +92,7 @@
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var OUTLINE = '#ffffff';
   var normCb = document.querySelector('#le-controls input[data-lenorm]');
+  var cumCb = document.querySelector('#le-controls input[data-lecum]');
   var colorSel = document.querySelector('#le-controls select[data-colorby]');
   var viewBtns = document.querySelectorAll('#le-controls button[data-leview]');
   var classBtns = document.querySelectorAll('#le-class .rp-btn-pill');
@@ -83,6 +104,7 @@
 
   function gd() { return document.querySelector('.plotly-graph-div'); }
   function normOn() { return !!(normCb && normCb.checked); }
+  function cumOn() { return !!(cumCb && cumCb.checked); }
   function colorMode() { return colorSel ? colorSel.value : S.color.default; }
 
   // [[traceIndex, eventIndex], ...] for the traces of one role.
@@ -107,16 +129,62 @@
   }
   function shown(g, ti) { return vis(g, ti) === true; }
 
-  function xs(ev) { return view === 'curve' ? ev.cx : ev.mile; }
-  function paces(ev) {
-    if (view === 'curve') return normOn() ? ev.cflat : ev.craw;
-    return normOn() ? ev.flat : ev.raw;
+  // One race's arrays in the current view: position, pace and its
+  // flat-equivalent, the two clocks, temperature.
+  function V(ev) {
+    if (view === 'curve') {
+      return { x: ev.cx, raw: ev.craw, flat: ev.cflat, el: ev.cel,
+               fel: ev.cfel, temp: ev.ctemp };
+    }
+    if (view === 'k5') {
+      return { x: ev.kx, raw: ev.kraw, flat: ev.kflat, el: ev.kel,
+               fel: ev.kfel, temp: ev.ktemp };
+    }
+    return { x: ev.mile, raw: ev.raw, flat: ev.flat, el: ev.mel,
+             fel: ev.mfel, temp: ev.mtemp };
+  }
+  function paces(ev) { var v = V(ev); return normOn() ? v.flat : v.raw; }
+
+  // The line one race draws, point by point: x (mi), y (minutes — pace, or
+  // the time since the start with Cumulative time on) and j, the index of
+  // each point's data (START / FINISH for the points only the cumulative
+  // view has). Kept until a control changes: the hover asks on every move.
+  var START = -1, FINISH = -2;
+  function line(ev) {
+    var norm = normOn(), cum = cumOn();
+    var key = view + (norm ? 'n' : '') + (cum ? 'c' : '');
+    if (ev._lineKey === key) return ev._line;
+    var v = V(ev), n = v.x.length, x = [], y = [], j = [], k;
+    var src = cum ? (norm ? v.fel : v.el) : (norm ? v.flat : v.raw);
+    // As a pace, whole splits only: the stretch left to the finish is drawn
+    // (and hovered) only on the cumulative line, which it takes to the
+    // official time.
+    if (!cum && view === 'mile') n = ev.mwhole;
+    if (!cum && view === 'k5') n = ev.kwhole;
+    // Paces are drawn per mile; the 5K view's per 5K.
+    var per = !cum && view === 'k5' ? S.k5mi : 1;
+    if (cum) { x.push(0); y.push(0); j.push(START); }
+    for (k = 0; k < n; k++) {
+      x.push(v.x[k]); y.push(src[k] * per / 60); j.push(k);
+    }
+    if (cum && view === 'curve') {
+      // The cells stop short of the finish.
+      x.push(ev.mile[ev.mile.length - 1]);
+      y.push((norm ? ev.flat_s : ev.time_s) / 60);
+      j.push(FINISH);
+    }
+    ev._lineKey = key;
+    ev._line = { x: x, y: y, j: j };
+    return ev._line;
   }
 
-  // °C at point j of the current view; the day's value where the race has no
-  // series (or the cell none). null when neither is known.
+  // °C at data point j of the current view (the race's first / last for the
+  // two points the cumulative view adds); the day's value where the race has
+  // no series (or the cell none). null when neither is known.
   function tempAt(ev, j) {
-    var a = view === 'curve' ? ev.ctemp : ev.mtemp;
+    var a = V(ev).temp;
+    if (a && j === START) j = 0;
+    if (a && j === FINISH) j = a.length - 1;
     var t = a ? a[j] : null;
     return t === null || t === undefined ? ev.temp : t;
   }
@@ -156,18 +224,18 @@
   }
 
   // What one race draws in the current view: its line (null through a walk
-  // in the curve view) and its walk bridges, joined with nulls.
+  // in the curve view's pace) and its walk bridges, joined with nulls.
   function shape(ev) {
-    var src = paces(ev), y = [], wx = [], wy = [];
-    for (var j = 0; j < src.length; j++) {
-      y.push(view === 'curve' && ev.cwalk[j] ? null : src[j] / 60);
+    var d = line(ev), y = d.y, wx = [], wy = [], bridges = [];
+    if (view === 'curve' && !cumOn()) {
+      y = d.y.map(function (v, k) { return ev.cwalk[k] ? null : v; });
+      bridges = walkBridges(ev);
     }
-    var bridges = view === 'curve' ? walkBridges(ev) : [];
     for (var k = 0; k < bridges.length; k++) {
       wx = wx.concat(bridges[k].x, [null]);
       wy = wy.concat(bridges[k].y, [null]);
     }
-    return { x: xs(ev), y: y, wx: wx, wy: wy, bridges: bridges };
+    return { x: d.x, y: y, j: d.j, wx: wx, wy: wy, bridges: bridges };
   }
 
   // The temperature pieces of one race: its line cut into runs of segments
@@ -185,7 +253,7 @@
     }
     for (var j = 0; j + 1 < d.x.length; j++) {
       if (d.y[j] === null || d.y[j + 1] === null) { cur = null; continue; }
-      var t0 = tempAt(ev, j), t1 = tempAt(ev, j + 1);
+      var t0 = tempAt(ev, d.j[j]), t1 = tempAt(ev, d.j[j + 1]);
       var color = tempColor(t0 === null || t1 === null ? (t0 === null ? t1 : t0)
                                                        : (t0 + t1) / 2);
       if (cur && cur.line.color === color) {
@@ -243,12 +311,23 @@
     Plotly.restyle(g, up, idx);
     if (widx.length) Plotly.restyle(g, wup, widx);
     if (extra.length) Plotly.addTraces(g, extra);
-    var ax = S.classes[klass].axis[view];
+    // Axes. Pace: each view's own range. Cumulative time: one time axis and
+    // one x-range, from the start, for the three views. The 5K view's
+    // gridlines are the 5 km marks.
+    var C = S.classes[klass], cum = cumOn(), k5 = view === 'k5';
+    var ax = cum ? C.cum : C.axis[view];
+    var xr = cum ? [0, C.xrange.curve[1]] : C.xrange[view];
     Plotly.relayout(g, {
-      'xaxis.range': S.classes[klass].xrange[view].slice(),
+      'xaxis.range': xr.slice(),
+      'xaxis.title.text': k5 ? 'Distance' : 'Mile',
+      'xaxis.tickmode': k5 ? 'array' : 'linear',
+      'xaxis.tickvals': k5 ? C.k5ticks.vals : null,
+      'xaxis.ticktext': k5 ? C.k5ticks.text : null,
       'yaxis.range': ax.range.slice(),
       'yaxis.tickvals': ax.tickvals,
-      'yaxis.ticktext': ax.ticktext
+      'yaxis.ticktext': ax.ticktext,
+      'yaxis.title.text': cum ? 'Time (h:mm)'
+        : k5 ? 'Pace (min/5K)' : 'Pace (min/mi)'
     });
     busy = false;
     paintLegend(g);
@@ -438,15 +517,46 @@
       row('Time', ev.time) + '</div>';
   }
 
-  function mileTooltip(ev, j) {
-    var html = head(ev) + '<div class="tt-section">' +
-      row('Mile', String(ev.mile[j])) +
-      row('Pace', mss(ev.raw[j]) + '/mi') +
-      row('Flat-equivalent', mss(ev.flat[j]) + '/mi') +
-      row('Gain / loss', '+' + ev.gain[j] + ' / −' + ev.loss[j] + ' ft') +
+  // A time since the start: h:mm:ss, or m:ss under an hour. The finish reads
+  // as the result was entered.
+  function clock(ev, sec) {
+    if (Math.abs(sec - ev.time_s) < 0.01) return ev.time;
+    var t = Math.round(sec), h = Math.floor(t / 3600);
+    if (!h) return mss(t);
+    var m = Math.floor((t % 3600) / 60), r = t % 60;
+    return h + ':' + (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+  }
+  function clockRows(ev, el, fel) {
+    return row('Elapsed', clock(ev, el)) +
+      row('Elapsed (flat)', clock(ev, fel));
+  }
+
+  // One split of the mile or the 5K view. ``what`` names it.
+  function splitTooltip(ev, what, pace, flat, gain, loss, walk, j, extra) {
+    var html = head(ev) + '<div class="tt-section">' + what + (extra || '') +
+      row('Pace', mss(pace) + '/mi') +
+      row('Flat-equivalent', mss(flat) + '/mi') +
+      row('Gain / loss', '+' + gain + ' / −' + loss + ' ft') +
       tempRow(ev, j);
-    if (ev.walk[j] > 0) html += row('Walking', mss(ev.walk[j]));
-    return html + '</div>' + tail(ev);
+    if (walk > 0) html += row('Walking', mss(walk));
+    var v = V(ev);
+    return html + clockRows(ev, v.el[j], v.fel[j]) + '</div>' + tail(ev);
+  }
+
+  function mileTooltip(ev, j) {
+    return splitTooltip(
+      ev, row('Mile', String(Math.round(ev.mile[j]))),
+      ev.raw[j], ev.flat[j], ev.gain[j], ev.loss[j], ev.walk[j], j);
+  }
+
+  function k5Tooltip(ev, j) {
+    var what = (j ? 5 * j + 'K' : 'Start') + '–' + 5 * (j + 1) + 'K';
+    return splitTooltip(
+      ev, row('Split', what), ev.kraw[j], ev.kflat[j], ev.kgain[j],
+      ev.kloss[j], ev.kwalk[j], j,
+      // What the 5K view's axis shows (min/5K), measured and flat.
+      row('Split time', mss(ev.kraw[j] * ev.klen[j])) +
+      row('Split time (flat)', mss(ev.kflat[j] * ev.klen[j])));
   }
 
   function curveTooltip(ev, j) {
@@ -459,21 +569,50 @@
       html += row('Pace', mss(ev.craw[j]) + '/mi') +
         row('Flat-equivalent', mss(ev.cflat[j]) + '/mi');
     }
-    return html + tempRow(ev, j) + '</div>' + tail(ev);
+    return html + tempRow(ev, j) + clockRows(ev, ev.cel[j], ev.cfel[j]) +
+      '</div>' + tail(ev);
+  }
+
+  // A point that is a place and a time, not a pace: where it is and the two
+  // clocks there.
+  function pointTooltip(ev, mile, el, fel) {
+    return head(ev) + '<div class="tt-section">' +
+      row('At mile', mile.toFixed(2)) + clockRows(ev, el, fel) +
+      '</div>' + tail(ev);
+  }
+
+  // The two points only the cumulative view has: the start, and the curve's
+  // finish.
+  function endTooltip(ev, which) {
+    var end = which === FINISH;
+    return pointTooltip(ev, end ? ev.mile[ev.mile.length - 1] : 0,
+                        end ? ev.time_s : 0, end ? ev.flat_s : 0);
+  }
+
+  function tooltip(ev, j) {
+    if (j < 0) return endTooltip(ev, j);
+    if (view === 'curve') return curveTooltip(ev, j);
+    // The stretch left to the finish (on the cumulative line only): the
+    // finish and its clocks — its pace is shown nowhere.
+    if (j >= (view === 'k5' ? ev.kwhole : ev.mwhole)) {
+      var v = V(ev);
+      return pointTooltip(ev, v.x[j], v.el[j], v.fel[j]);
+    }
+    return view === 'k5' ? k5Tooltip(ev, j) : mileTooltip(ev, j);
   }
 
   // How close one race's drawn line passes to a point (px, plot-area
-  // coordinates): [squared distance, index of the data point at the nearer
-  // end of the closest segment].
+  // coordinates): [squared distance, index into line(ev) of the point at the
+  // nearer end of the closest segment].
   function nearest(ev, xa, ya, px, py) {
-    var src = paces(ev), xv = xs(ev), bestD2 = Infinity, bestJ = -1;
-    var x0, y0, x1 = xa.c2p(xv[0]), y1 = ya.c2p(src[0] / 60);
-    if (src.length === 1) {
+    var d = line(ev), xv = d.x, yv = d.y, bestD2 = Infinity, bestJ = -1;
+    var x0, y0, x1 = xa.c2p(xv[0]), y1 = ya.c2p(yv[0]);
+    if (yv.length === 1) {
       return [(x1 - px) * (x1 - px) + (y1 - py) * (y1 - py), 0];
     }
-    for (var j = 1; j < src.length; j++) {
+    for (var j = 1; j < yv.length; j++) {
       x0 = x1; y0 = y1;
-      x1 = xa.c2p(xv[j]); y1 = ya.c2p(src[j] / 60);
+      x1 = xa.c2p(xv[j]); y1 = ya.c2p(yv[j]);
       var dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy;
       var t = len2 ? ((px - x0) * dx + (py - y0) * dy) / len2 : 0;
       t = t < 0 ? 0 : (t > 1 ? 1 : t);
@@ -509,10 +648,7 @@
     if (!best || bestD2 > reach2) { setActive(pdiv, -1); return null; }
     setActive(pdiv, best[0]);
     var ev = S.events[best[0]];
-    return {
-      html: view === 'curve' ? curveTooltip(ev, best[1])
-                             : mileTooltip(ev, best[1])
-    };
+    return { html: tooltip(ev, line(ev).j[best[1]]) };
   };
   window.__TT_ON_HIDE = function () {
     var g = gd();
@@ -545,6 +681,7 @@
   }
 
   if (normCb) normCb.addEventListener('change', update);
+  if (cumCb) cumCb.addEventListener('change', update);
   if (colorSel) colorSel.addEventListener('change', update);
   for (var b = 0; b < viewBtns.length; b++) {
     viewBtns[b].addEventListener('click', function () {

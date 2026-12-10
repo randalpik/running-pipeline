@@ -183,10 +183,61 @@ const FIXTURES: Fixture[] = [
       + '<div class="tt-row"><span>Gain / loss</span><b>+102 / −133 ft</b></div>'
       + '<div class="tt-row"><span>Temperature</span><b>13.6 °C</b></div>'
       + '<div class="tt-row"><span>Walking</span><b>11:45</b></div>'
+      + '<div class="tt-row"><span>Elapsed</span><b>2:36:12</b></div>'
+      + '<div class="tt-row"><span>Elapsed (flat)</span><b>2:35:40</b></div>'
       + '</div>'
       + '<div class="tt-section">'
       + '<div class="tt-row"><span>Distance</span><b>26.38 mi</b></div>'
       + '<div class="tt-row"><span>Time</span><b>3:09:47</b></div>'
+      + '</div>',
+  },
+  {
+    name: 'race paces — cumulative view, a split view\'s finish point',
+    html: '<div class="tt-date">Craft Classic</div>'
+      + '<div class="tt-mute">2022-06-26 · Seattle, WA</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>At mile</span><b>13.11</b></div>'
+      + '<div class="tt-row"><span>Elapsed</span><b>1:10:47.67</b></div>'
+      + '<div class="tt-row"><span>Elapsed (flat)</span><b>1:10:45</b></div>'
+      + '</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>Distance</span><b>13.11 mi</b></div>'
+      + '<div class="tt-row"><span>Time</span><b>1:10:47.67</b></div>'
+      + '</div>',
+  },
+  {
+    name: 'race paces — 5K split with walking',
+    html: '<div class="tt-date">California International Marathon</div>'
+      + '<div class="tt-mute">2026-12-06 · Sacramento, CA</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>Split</span><b>35K–40K</b></div>'
+      + '<div class="tt-row"><span>Split time</span><b>31:07</b></div>'
+      + '<div class="tt-row"><span>Split time (flat)</span><b>31:04</b></div>'
+      + '<div class="tt-row"><span>Pace</span><b>10:01/mi</b></div>'
+      + '<div class="tt-row"><span>Flat-equivalent</span><b>10:00/mi</b></div>'
+      + '<div class="tt-row"><span>Gain / loss</span><b>+102 / −133 ft</b></div>'
+      + '<div class="tt-row"><span>Temperature</span><b>13.6 °C</b></div>'
+      + '<div class="tt-row"><span>Walking</span><b>11:45</b></div>'
+      + '<div class="tt-row"><span>Elapsed</span><b>2:58:30</b></div>'
+      + '<div class="tt-row"><span>Elapsed (flat)</span><b>2:57:59</b></div>'
+      + '</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>Distance</span><b>26.38 mi</b></div>'
+      + '<div class="tt-row"><span>Time</span><b>3:09:47</b></div>'
+      + '</div>',
+  },
+  {
+    name: 'race paces — cumulative view, the start point',
+    html: '<div class="tt-date">Run Mag Mile</div>'
+      + '<div class="tt-mute">2025-09-06 · Chicago, IL</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>At mile</span><b>0.00</b></div>'
+      + '<div class="tt-row"><span>Elapsed</span><b>0:00</b></div>'
+      + '<div class="tt-row"><span>Elapsed (flat)</span><b>0:00</b></div>'
+      + '</div>'
+      + '<div class="tt-section">'
+      + '<div class="tt-row"><span>Distance</span><b>6.21 mi</b></div>'
+      + '<div class="tt-row"><span>Time</span><b>31:57</b></div>'
       + '</div>',
   },
   {
@@ -197,6 +248,8 @@ const FIXTURES: Fixture[] = [
       + '<div class="tt-row"><span>At mile</span><b>24.13</b></div>'
       + '<div class="tt-row"><span>Pace</span><b>Walking</b></div>'
       + '<div class="tt-row"><span>Temperature</span><b>11.9 °C</b></div>'
+      + '<div class="tt-row"><span>Elapsed</span><b>2:31:40</b></div>'
+      + '<div class="tt-row"><span>Elapsed (flat)</span><b>2:30:22</b></div>'
       + '</div>'
       + '<div class="tt-section">'
       + '<div class="tt-row"><span>Distance</span><b>26.22 mi</b></div>'
@@ -212,6 +265,8 @@ const FIXTURES: Fixture[] = [
       + '<div class="tt-row"><span>Pace</span><b>5:21/mi</b></div>'
       + '<div class="tt-row"><span>Flat-equivalent</span><b>5:25/mi</b></div>'
       + '<div class="tt-row"><span>Temperature</span><b>−0.4 °C</b></div>'
+      + '<div class="tt-row"><span>Elapsed</span><b>2:31:40</b></div>'
+      + '<div class="tt-row"><span>Elapsed (flat)</span><b>2:30:22</b></div>'
       + '</div>'
       + '<div class="tt-section">'
       + '<div class="tt-row"><span>Distance</span><b>26.22 mi</b></div>'
