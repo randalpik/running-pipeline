@@ -23,12 +23,16 @@
       Plotly.restyle(plot, { y: newY }, indices);
     }
     var ax = checked ? window.__PLOT_AXIS_NORM : window.__PLOT_AXIS_RAW;
-    Plotly.relayout(plot, {
-      'yaxis.range': ax.range,
+    var patch = {
+      'yaxis.range': ax.range.slice(),
       'yaxis.tickvals': ax.tickvals,
       'yaxis.ticktext': ax.ticktext,
       'yaxis.title.text': ax.title,
-    });
+    };
+    // The mode's y range is now the home range, so a double-click returns to
+    // it and not to the other mode's (see _scaffold/zoom_home.js).
+    if (window.rpHome) window.rpHome.set(patch);
+    Plotly.relayout(plot, patch);
   }
   var cb = document.getElementById('tq-norm-cb');
   cb.addEventListener('change', function () { applyState(cb.checked); });

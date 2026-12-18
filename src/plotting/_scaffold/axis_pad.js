@@ -34,7 +34,13 @@
       var padMs = c.halfPx * span / (xa._length - 2 * c.halfPx);
       upd[c.axis + '.range'] = [c.loMs - padMs, c.hiMs + padMs];
     });
-    if (Object.keys(upd).length && window.Plotly) Plotly.relayout(gd, upd);
+    if (Object.keys(upd).length && window.Plotly) {
+      // The padded range is the home range, not the tight one the figure
+      // shipped with — otherwise a double-click reset loses the gutter
+      // (see zoom_home.js). Re-declared on every resize, like the pad itself.
+      if (window.rpHome) window.rpHome.set(upd);
+      Plotly.relayout(gd, upd);
+    }
   }
 
   function bind() {

@@ -40,6 +40,18 @@ double-click resets to the home range of the view shown). Drives the REAL built 
 `python src/plots/make_recovery_plots.py` to have run first; the spec skips
 (not fails) when `output/recovery_pace.html` is absent.
 
+## zoom_home.spec.ts
+
+Regression net for the shared double-click zoom reset
+(`_scaffold/zoom_home.js`; Plotly's own is switched off in `render.py`). Walks
+every cartesian page: two double-clicks at the default range move nothing,
+and drag-zoom then double-click lands back on it. Then the same after each
+control that moves an axis on purpose (Training's normalize box, Recovery's
+5K fitness, Race Paces' distance and view switches, Annual, Locations), and
+once under the mobile re-render. **Add a row to `PAGES` for a new plot, and to
+`SWITCHES` for any new control that relayouts an axis range.** Drives the REAL
+built pages; a page's tests skip when its HTML is absent.
+
 ## zoom.spec.ts
 
 Regression net for the Misc Trends drag-to-zoom (the `__rpZoomDragging`

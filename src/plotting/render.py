@@ -24,6 +24,7 @@ _CURSOR_TOOLTIP_JS = (_SCAFFOLD_DIR / 'cursor_tooltip.js').read_text()
 _OVERLAY_ANCHOR_JS = (_SCAFFOLD_DIR / 'overlay_anchor.js').read_text()
 _TAP_HOVER_JS = (_SCAFFOLD_DIR / 'tap_hover.js').read_text()
 _AXIS_PAD_JS = (_SCAFFOLD_DIR / 'axis_pad.js').read_text()
+_ZOOM_HOME_JS = (_SCAFFOLD_DIR / 'zoom_home.js').read_text()
 _MOBILE_HEAD_JS = (_SCAFFOLD_DIR / 'mobile_head.js').read_text()
 _MOBILE_JS = (_SCAFFOLD_DIR / 'mobile.js').read_text()
 _TOUCH_SCROLL_JS = (_SCAFFOLD_DIR / 'touch_scroll.js').read_text()
@@ -276,7 +277,12 @@ def render_plot(
     # has every HTML reference it via a relative <script src>. All six plots
     # write to output/ so they share a single ~3.5MB bundle (cached by the
     # browser on first iframe load), instead of inlining it six times.
-    config = {'responsive': True, 'displayModeBar': False}
+    # doubleClick off: Plotly's own reset restores the first-paint range and
+    # then autoranges, both wrong here. _scaffold/zoom_home.js owns the
+    # double-click reset instead (it listens for plotly_doubleclick, which
+    # still fires).
+    config = {'responsive': True, 'displayModeBar': False,
+              'doubleClick': False}
     if plotly_config:
         config.update(plotly_config)
     fig.write_html(
@@ -301,6 +307,9 @@ def render_plot(
         # Before overlay_js_files: plot-specific JS (geography's custom
         # tooltip) consumes window.rpTapHover at bind time.
         f'<script>\n{_TAP_HOVER_JS}\n</script>',
+        # Before overlay_js_files and axis_pad: both declare home ranges
+        # through window.rpHome (a plot's JS may do so at load).
+        f'<script>\n{_ZOOM_HOME_JS}\n</script>',
     ]
     if title is not None:
         body_pre_close_parts.append(_render_title_bar(title, subtitle))

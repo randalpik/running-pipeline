@@ -74,25 +74,17 @@
       Plotly.restyle(plot, { y: [refY] }, [idx.reference]);
     }
     var ax = residual ? window.__PLOT_AXIS_RESID : window.__PLOT_AXIS_ABS;
-    var done = Plotly.relayout(plot, {
+    var patch = {
       'yaxis.range': ax.range.slice(),
       'yaxis.tickvals': ax.tickvals,
       'yaxis.ticktext': ax.ticktext,
       'yaxis.title.text': ax.title,
-    });
-    // Plotly's double-click zoom reset restores the range it saved at first
-    // paint (_rangeInitial0/1), and relayout does not re-save it — so without
-    // this a double-click in the residual view would restore the pace range
-    // onto a sec/mi axis. There is no public setter and plotly_doubleclick
-    // cannot cancel the reset (checked against plotly.js v3.5.0); guarded by
-    // tests/tooltip/recovery_view.spec.ts.
-    function saveHome() {
-      var ya = plot._fullLayout && plot._fullLayout.yaxis;
-      if (!ya) return;
-      ya._rangeInitial0 = ax.range[0];
-      ya._rangeInitial1 = ax.range[1];
-    }
-    if (done && done.then) done.then(saveHome); else saveHome();
+    };
+    // The view's y range is now the home range: without this a double-click
+    // in the residual view would restore the pace range onto a sec/mi axis
+    // (see _scaffold/zoom_home.js).
+    if (window.rpHome) window.rpHome.set(patch);
+    Plotly.relayout(plot, patch);
     shownResidual = residual;
   }
 

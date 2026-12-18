@@ -20,9 +20,10 @@
 //      fitness, Era trend) are a different category: neither button changes
 //      them, so neither changes the view.
 //   4. A hide filter survives a view switch.
-//   5. Double-click resets the y axis to the home range OF THE VIEW SHOWN.
-//      Plotly restores the range it saved at first paint, so the JS has to
-//      move that saved range on every switch (private _rangeInitial0/1).
+//   5. Double-click resets the y axis to the home range OF THE VIEW SHOWN:
+//      the view switch declares its range to _scaffold/zoom_home.js
+//      (window.rpHome.set). zoom_home.spec.ts covers the mechanism on every
+//      page; this is the round trip through both Recovery views.
 
 import { test, expect, Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';

@@ -317,7 +317,7 @@
     var C = S.classes[klass], cum = cumOn(), k5 = view === 'k5';
     var ax = cum ? C.cum : C.axis[view];
     var xr = cum ? [0, C.xrange.curve[1]] : C.xrange[view];
-    Plotly.relayout(g, {
+    var axes = {
       'xaxis.range': xr.slice(),
       'xaxis.title.text': k5 ? 'Distance' : 'Mile',
       'xaxis.tickmode': k5 ? 'array' : 'linear',
@@ -328,7 +328,11 @@
       'yaxis.ticktext': ax.ticktext,
       'yaxis.title.text': cum ? 'Time (h:mm)'
         : k5 ? 'Pace (min/5K)' : 'Pace (min/mi)'
-    });
+    };
+    // Each distance / view has its own ranges; whichever is shown is the
+    // home a double-click returns to (see _scaffold/zoom_home.js).
+    if (window.rpHome) window.rpHome.set(axes);
+    Plotly.relayout(g, axes);
     busy = false;
     paintLegend(g);
     outline(g);

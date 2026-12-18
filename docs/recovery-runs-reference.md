@@ -689,13 +689,11 @@ the three exclusion flags).
   `:has()` rule keyed off the 5K fitness box), so it is right at first
   paint and collapses rather than leaving a gap. It is the last Baseline row,
   so only the Hide section below moves (up one row in the absolute view).
-- **Double-click zoom reset.** Plotly restores the range it saved at first
-  paint (`_rangeInitial0/1`), `relayout` does not re-save it, and
-  `plotly_doubleclick` cannot cancel the reset (checked against plotly.js
-  v3.5.0). `applyView` therefore moves that saved range on every flip — a
-  private field, guarded by `tests/tooltip/recovery_view.spec.ts`. Without it
-  a double-click in the residual view restores the pace range onto a sec/mi
-  axis. (Training's toggle has exactly that bug as of this date.)
+- **Double-click zoom reset.** `applyView` declares the view's y range as the
+  home range (`window.rpHome.set`, the shared `_scaffold/zoom_home.js` — see
+  CLAUDE.md "Double-click zoom reset"), so a double-click returns to the home
+  of the view shown. Without it a double-click in the residual view restores
+  the pace range onto a sec/mi axis.
 - **Mobile.** The old 2×1 stacked reshape and its scroll mode are gone: one
   panel fits the viewport as it is, so the plot passes no `mobile_layout`.
 

@@ -191,6 +191,7 @@ src/plotting/
     base.css           dark-theme chrome + .rp-* design system
     cursor_tooltip.js  smart spikeline + smooth/snap tooltip (+ opt-in
                        __TT_HIT_TEST / __TT_ON_HIDE hooks)
+    zoom_home.js       double-click zoom reset — window.rpHome (see below)
     overlay_anchor.js  positions overlays below the legend
     color_by.js        generic colour-by dropdown handler (opt-in)
     shell.css shell.js tab shell — loaded by build_shell.py
@@ -221,6 +222,8 @@ selectable marker encodings (Recovery, Long Runs) → the colour-by section of
 section of `docs/shoes-reference.md`. Don't restate them here.
 
 **Plotly numeric-array gotcha:** numeric arrays in figure JSON serialize as `{dtype, bdata, _inputArray}`. `_inputArray` is a `Float64Array`, so `Array.isArray(...)` returns false. Use length checks. PR recompute via the `plotly_restyle` listener; skip when `indices == [prIdx]`.
+
+**Double-click zoom reset:** Plotly's own double-click is off (`render_plot` ships `doubleClick: false`) — it restores the first-paint range and, when already there, autoranges onto everything a plot keeps off-screen. `_scaffold/zoom_home.js` owns the reset: each axis returns to the range it shipped with, unless a later one was declared. **Any JS that relayouts an axis range on purpose (a view switch, a padding pass) must hand the same patch to `window.rpHome.set(patch)`**, or double-click will pull the axis back to the old range. Guarded per page by `tests/tooltip/zoom_home.spec.ts` — add new plots and new range-moving controls there. Misc. Trends (staticPlot) and the World Map keep their own handling.
 
 **Plotly hover suppression:** plots with `cursor_tooltip` should set `hoverinfo='skip'` on every trace so Plotly's native hover label never renders. If a plot has `hoverlabel=` on any trace (e.g. recovery), pair it with `extra_head_css='.hovertext { display: none !important; }'`. The rule is **not** in `base.css` because `make_world_map.py` relies on Plotly's native `hovertemplate` hover.
 
