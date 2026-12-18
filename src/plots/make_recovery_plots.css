@@ -1,0 +1,27 @@
+/* Recovery sidebar (#norm-filter) rules that don't generalize.
+
+   Era trend only exists in the residual view, i.e. while "5K fitness" (the
+   other Baseline row) is checked. Hide its row otherwise. Pure CSS off the
+   checkbox state, so it is right at first paint and needs no handler;
+   display:none leaves the input's checked state alone, so the setting
+   returns with the view. Era is the last row of the Baseline group, so
+   nothing above it moves. */
+#norm-filter:not(:has(input[data-factor="fitness"]:checked))
+    label:has(> input[data-factor="era"]) {
+  display: none;
+}
+
+/* Keep the sidebar clear of the legend on short viewports. The legend is
+   parked at paper y=0.10 in the right margin, which the sidebar also
+   overlays. The panel starts at top:48, so capping its height at
+   0.9*vh - 85 keeps it above the legend at every height and lets the shared
+   .rp-sidebar overflow-y take over once the content no longer fits. The
+   global .rp-sidebar max-height is a flat calc(100vh - 100px), which is too
+   generous here. */
+#norm-filter { max-height: calc(90vh - 85px); }
+
+/* Mobile: the panel's desktop slot (inline top:48) collides with the
+   subtitle line, which runs the full width on a phone. html.rp-mobile is the
+   single mobile signal (see _scaffold/mobile.js) — never a live viewport
+   query. */
+html.rp-mobile #norm-filter { top: 64px !important; }

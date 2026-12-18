@@ -8,8 +8,8 @@
 //
 // Invariants:
 //   1. Every variable recolours every marker trace tagged meta.color_by, and
-//      all of them get the SAME array (Recovery draws the same runs in two
-//      panels, which must stay in lockstep).
+//      all of them get the SAME array (a plot that draws the same runs in
+//      more than one trace must keep them in lockstep).
 //   2. The legend strip's tick labels stay inside the gradient bar for every
 //      variable, in the STATIC html and after the JS re-render. The end labels
 //      carry data-at and no inline `left` precisely because an inline

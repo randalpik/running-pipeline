@@ -30,6 +30,16 @@ regress, a fixture fails. To confirm the net actually works, revert the
 `measure()` change to the old `ghost.getBoundingClientRect()` and watch the
 long-decomposition / wrapped-list fixtures fail.
 
+## recovery_view.spec.ts
+
+Regression net for the Recovery tab's view switch — the "5K fitness"
+checkbox in the sidebar's Baseline group, which flips the single panel between
+absolute pace and residual (points, trend, gold line and y axis all swap; Era
+trend hides but keeps its state; All/None move the per-run factors only;
+double-click resets to the home range of the view shown). Drives the REAL built page, so it needs
+`python src/plots/make_recovery_plots.py` to have run first; the spec skips
+(not fails) when `output/recovery_pace.html` is absent.
+
 ## zoom.spec.ts
 
 Regression net for the Misc Trends drag-to-zoom (the `__rpZoomDragging`

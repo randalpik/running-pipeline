@@ -1,28 +1,31 @@
 """make_recovery_plots.py - Recovery runs analyzed against CS pace.
 
-Two side-by-side panels in one HTML:
-  - Left: absolute recovery pace + CS gold reference curve
-  - Right: residual (pace - CS) + flat zero gold reference
+One panel, two views, switched by the "5K fitness" checkbox in the sidebar's
+Baseline group:
+  - unchecked (default): absolute recovery pace + CS gold reference curve
+  - checked: residual (pace - CS) + flat zero gold reference
 
-Both panels are anchored to the watch/route-corrected pace (``pace_for_fit``
+Both views are anchored to the watch/route-corrected pace (``pace_for_fit``
 in recovery_model — calibrated watch measurement where one exists, route-era
 deflation for over-measured pre-watch routes, logged pace otherwise), the same
 canonical source of truth the fit and the Long Runs plot use. Corrected pace is
 the only pace shown; the originally-logged value lives in the raw logs. The
-residual panel therefore equals (absolute corrected pace − CS) point-for-point.
+residual view therefore equals (absolute corrected pace − CS) point-for-point.
 
-A right-sidebar checkbox UI applies normalization factors. Most factors
-adjust BOTH panels simultaneously (subtracting β × x from each point's
-y-value), but the "Era trend" toggle is special and applies ONLY to the
-residual panel — the absolute pace panel always shows the corrected
-pace minus only the cross-sectional factor adjustments. This lets you
-ask "how did my absolute pace compare to CS over time, controlling for
-these factors?" without the chart's baseline shifting underneath you.
+The sidebar's Normalize group applies the model's per-run factors. They adjust
+BOTH views (subtracting β × x from each point's y-value). "Era trend" is
+special and applies ONLY to the residual view — absolute pace always shows the
+corrected pace minus only the cross-sectional factor adjustments. This lets
+you ask "how did my absolute pace compare to CS over time, controlling for
+these factors?" without the chart's baseline shifting underneath you. Era
+trend therefore sits with 5K fitness in the Baseline group, as its last row,
+and is hidden while 5K fitness is off (make_recovery_plots.css); it keeps its
+checked state while hidden, so the setting comes back with the residual view.
 
 Era trend is a centered ±182-day rolling mean of residual. Toggling it
 on subtracts (era_trend − global_mean_residual) from each residual,
 which centers the points around the global mean rather than collapsing
-them toward zero. The gold zero line on the residual panel remains the
+them toward zero. The gold zero line of the residual view remains the
 CS reference.
 
 Per-day factors are fit via OLS on the era-detrended residual:
@@ -112,14 +115,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from src.shared.paths import DATA_DIR, OUTPUT_DIR
 from src.shared.plot_window import clip_to_daily_floor, axis_pad_entry
-from src.plotting import (render_plot, CursorTooltip, MobileLayout,
+from src.plotting import (render_plot, CursorTooltip,
                             apply_default_layout,
-                            reshape_patch, assert_reshape_compatible,
                             sec_to_mss, FG, route_label, marker_half_px,
                             CS_LINE, CS_LINE_WIDTH, TREND_LINE, TREND_WIDTH,
                             GRID, gaussian_rolling_trend,
@@ -136,6 +137,7 @@ from src.shared.recovery_model import (fit_recovery_model, TEMP_HEAT_ONSET_C,
 
 _PLOTS_DIR = Path(__file__).resolve().parent
 _RECOVERY_JS = _PLOTS_DIR / 'make_recovery_plots.js'
+_RECOVERY_CSS = _PLOTS_DIR / 'make_recovery_plots.css'
 
 
 DEFAULT_IN_DIR = str(DATA_DIR)
@@ -294,26 +296,28 @@ def main():
 
     rec['_hover'] = rec.apply(build_hover, axis=1)
 
-    fig = make_subplots(rows=1, cols=2,
-                         subplot_titles=('Absolute pace', 'Residual vs 5K fitness'),
-                         horizontal_spacing=0.07)
+    # One panel, two views (see the module docstring). Every trace is drawn in
+    # the DEFAULT view — absolute pace, "5K fitness" unchecked — so the
+    # first paint needs no JS. make_recovery_plots.js finds the traces by
+    # meta.role and swaps their y when the checkbox flips.
+    fig = go.Figure()
 
+    # Gold reference: the 5K-fitness curve in absolute view, a flat zero on the
+    # same x grid in residual view (JS swaps y between meta.cs_y and zeros).
+    # First paint draws the SAME rounded values meta carries, so the curve is
+    # identical before and after a round trip through the residual view.
+    cs_y = [round(float(v), 2) for v in cs_for_plot['cs_pace_sec']]
     fig.add_trace(go.Scatter(
-        x=cs_for_plot['date'], y=cs_for_plot['cs_pace_sec'],
+        x=cs_for_plot['date'], y=cs_y,
         mode='lines', line=dict(color=CS_LINE, width=CS_LINE_WIDTH),
         name='5K fitness', hoverinfo='skip', showlegend=True,
-        meta={'role': 'reference'},
-    ), row=1, col=1)
-    fig.add_trace(go.Scatter(
-        x=[rec['date'].min(), rec['date'].max()], y=[0, 0],
-        mode='lines', line=dict(color=CS_LINE, width=CS_LINE_WIDTH),
-        name='Zero', hoverinfo='skip', showlegend=False,
-        meta={'role': 'reference'},
-    ), row=1, col=2)
+        meta={'role': 'reference', 'cs_y': cs_y},
+    ))
 
     # Pre-compute the initial (no-normalization-applied, no-hides-applied)
-    # trend so the line renders on first paint. The JS rollingTrend reruns
-    # with the same algorithm whenever the user toggles a factor or filter.
+    # trends so the line renders on first paint and the tooltip payload has
+    # both. The JS rollingTrend reruns with the same algorithm whenever the
+    # user toggles a factor or filter.
     rec_dates_ms = np.array([d.value // 10**6 for d in rec['date']],
                             dtype=np.int64)
     init_pace_x, init_pace_y = gaussian_rolling_trend(
@@ -322,21 +326,14 @@ def main():
     init_resid_x, init_resid_y = gaussian_rolling_trend(
         rec_dates_ms, rec['residual_raw'].values,
         sigma_days=TREND_SMOOTH_SIGMA_DAYS)
-    init_pace_dates  = pd.to_datetime(init_pace_x,  unit='ms')
-    init_resid_dates = pd.to_datetime(init_resid_x, unit='ms')
+    init_pace_dates = pd.to_datetime(init_pace_x, unit='ms')
 
     fig.add_trace(go.Scatter(
         x=init_pace_dates, y=init_pace_y, mode='lines',
         line=dict(color=TREND_LINE, width=TREND_WIDTH),
         name='Trend', hoverinfo='skip', showlegend=True,
-        meta={'role': 'trend_pace'},
-    ), row=1, col=1)
-    fig.add_trace(go.Scatter(
-        x=init_resid_dates, y=init_resid_y, mode='lines',
-        line=dict(color=TREND_LINE, width=TREND_WIDTH),
-        name='Trend', hoverinfo='skip', showlegend=False,
-        meta={'role': 'trend_resid'},
-    ), row=1, col=2)
+        meta={'role': 'trend'},
+    ))
 
     # Customdata channels — channels 0-6 ORDER MUST MATCH FACTOR_ORDER in JS:
     # 0=temp, 1=elevation, 2=terrain, 3=altitude, 4=recent_effort, 5=tod,
@@ -356,12 +353,11 @@ def main():
         rec['contrib_terrain_descent'].to_numpy(),
     ], axis=1).tolist()
 
-    # Snap HTML lives on the residual trace's text field — same content as
-    # the pace trace's, since both panels represent the same run. (The
-    # per-trace hover html lookup falls back to text when customdata is a
-    # structured array, which is the case here — customdata holds the
-    # factor-contribution vector used by update().)
-    hover_html = rec['_hover'].tolist()
+    # Snap HTML lives on the trace's text field. (The per-trace hover html
+    # lookup falls back to text when customdata is a structured array, which
+    # is the case here — customdata holds the factor-contribution vector used
+    # by update().) meta carries BOTH views' un-normalized y so the JS can
+    # re-derive either one from scratch on every toggle.
     fig.add_trace(go.Scatter(
         x=rec['date'],
         y=rec['pace_for_fit'],
@@ -377,91 +373,76 @@ def main():
             line=dict(width=0),
         ),
         customdata=contrib_arr,
-        text=hover_html,
+        text=rec['_hover'].tolist(),
         hoverinfo='skip',
-        name='Recovery (pace)',
+        name='Recovery',
         showlegend=False,
-        meta={'role': 'pace',
+        meta={'role': 'points',
               'snap_eligible': True,
               'color_by': True,
-              'raw_y': rec['pace_for_fit'].tolist()},
-    ), row=1, col=1)
-
-    fig.add_trace(go.Scatter(
-        x=rec['date'],
-        y=rec['residual_raw'],
-        mode='markers',
-        marker=dict(
-            size=4.5,
-            color=cb.default_colors(colorby),
-            opacity=MARKER_OPACITY,
-            line=dict(width=0),
-        ),
-        customdata=contrib_arr,
-        text=hover_html,
-        hoverinfo='skip',
-        name='Recovery (residual)',
-        showlegend=False,
-        meta={'role': 'residual',
-              'snap_eligible': True,
-              'color_by': True,
-              'raw_y': rec['residual_raw'].tolist(),
+              'raw_pace': rec['pace_for_fit'].tolist(),
+              'raw_resid': rec['residual_raw'].tolist(),
               'date_ms': [int(d.value // 10**6) for d in rec['date']],
               'is_bad_cond': rec['is_bad_cond'].astype(bool).tolist(),
               'is_partner_run': rec['is_partner_run'].astype(bool).tolist(),
               'is_outlier': rec['is_outlier_loo'].astype(bool).tolist()},
-    ), row=1, col=2)
+    ))
 
     # ---------- axes ----------
     # Tight data range; the half-marker pixel gutter (so edge dots aren't
     # clipped) is added at render time by axis_pad.js and re-applied on resize.
-    # Both panels share the date axis, so pad xaxis and xaxis2 alike.
     x_lo, x_hi = rec['date'].min(), rec['date'].max()
     _rec_half_px = marker_half_px(4.5, symbol='circle')
-    axis_pad_rec = [axis_pad_entry(x_lo, x_hi, _rec_half_px, axis='xaxis'),
-                    axis_pad_entry(x_lo, x_hi, _rec_half_px, axis='xaxis2')]
+    axis_pad_rec = [axis_pad_entry(x_lo, x_hi, _rec_half_px, axis='xaxis')]
 
     # Absolute-pace axis: nice ticks over the central 99.8% of recovery paces,
     # clamped to a sane [3:00, 12:00] window. target=7 → the former 30s spacing
     # over Max's span, adapting the interval to any profile's range. The fast
     # bound also takes in the 5K-fitness line's peak (faster than any recovery
-    # run) so that reference curve never clips off the top of the panel.
+    # run) so that reference curve never clips off the top of the plot.
     _llo = max(180.0, min(float(rec['pace_for_fit'].quantile(0.001)),
                           float(cs_for_plot['cs_pace_sec'].min())))
     _lhi = min(720.0, float(rec['pace_for_fit'].quantile(0.999)))
-    left_ticks, _ = nice_time_ticks(_llo, _lhi, target=7)
-    left_y_lo, left_y_hi = left_ticks[0], left_ticks[-1]
+    abs_ticks, _ = nice_time_ticks(_llo, _lhi, target=7)
 
     # Residual axis (signed): same density via the shared interval picker.
     res_lo = float(rec['residual_raw'].quantile(0.005))
     res_hi = float(rec['residual_raw'].quantile(0.995))
     _riv = nice_time_interval(res_lo, res_hi, target=7)
-    right_ticks, _ = time_ticks_at_interval(res_lo, res_hi, _riv)
-    right_ticks = [int(round(t)) for t in right_ticks]
-    right_y_lo, right_y_hi = right_ticks[0], right_ticks[-1]
+    resid_ticks, _ = time_ticks_at_interval(res_lo, res_hi, _riv)
+    resid_ticks = [int(round(t)) for t in resid_ticks]
 
-    for col in (1, 2):
-        fig.update_xaxes(**yearly_x_axis_kwargs(x_lo, x_hi),
-                          row=1, col=col)
+    # One y-axis config per view, same shape as the Training tab's
+    # AXIS_RAW / AXIS_NORM. The figure is laid out with axis_abs (the default
+    # view); the JS relayouts to the other on a "5K fitness" flip. Both
+    # ranges are reversed (faster = up).
+    axis_abs = {
+        'range': [abs_ticks[-1], abs_ticks[0]],
+        'tickvals': list(abs_ticks),
+        'ticktext': [sec_to_mss(t) for t in abs_ticks],
+        'title': 'Recovery pace (per mile)',
+    }
+    axis_resid = {
+        'range': [resid_ticks[-1], resid_ticks[0]],
+        'tickvals': resid_ticks,
+        'ticktext': [signed_sec(t) if t != 0 else '0' for t in resid_ticks],
+        'title': 'Residual (sec/mi above 5K fitness)',
+    }
 
-    fig.update_yaxes(tickvals=left_ticks,
-                      ticktext=[sec_to_mss(t) for t in left_ticks],
-                      range=[left_y_hi, left_y_lo],
-                      title_text='Recovery pace (per mile)',
-                      gridcolor=GRID,
-                      row=1, col=1)
-    fig.update_yaxes(tickvals=right_ticks,
-                      ticktext=[signed_sec(t) if t != 0 else '0' for t in right_ticks],
-                      range=[right_y_hi, right_y_lo],
-                      title_text='Residual (sec/mi above 5K fitness)',
-                      gridcolor=GRID,
-                      zeroline=False,
-                      row=1, col=2)
+    fig.update_xaxes(**yearly_x_axis_kwargs(x_lo, x_hi))
+    # zeroline off in both views: the gold line IS the zero of the residual
+    # view, and 0 is never in range in the absolute one.
+    fig.update_yaxes(tickvals=axis_abs['tickvals'],
+                     ticktext=axis_abs['ticktext'],
+                     range=axis_abs['range'],
+                     title_text=axis_abs['title'],
+                     gridcolor=GRID,
+                     zeroline=False)
 
     apply_default_layout(
         fig,
         font=dict(color=FG, size=12),
-        margin=dict(l=70, r=300, t=40, b=28),
+        margin=dict(l=70, r=300, t=20, b=28),
         hoverlabel=dict(bgcolor='#222', bordercolor='#555',
                         font=dict(color=FG, size=12)),
         hovermode='closest',
@@ -479,24 +460,6 @@ def main():
             itemsizing='constant',
         ),
     )
-    fig.update_annotations(font=dict(color=FG, size=14))
-
-    # Mobile reshape: stack the two panels (2x1) on a scrollable page instead
-    # of squeezing them side by side. Traces untouched — same two axis pairs
-    # in the same fill order. Margins, legend and the #norm-filter
-    # rail all stay at their desktop spots on the right — panels are narrower
-    # for it, by design, so mobile reads like desktop. The scratch fig omits
-    # shared_xaxes on purpose: a purely geometric patch, and the top panel's
-    # own tick labels read as a useful separator between panels.
-    M_ROW_H, M_ROW_GAP = 300, 64
-    mob_h = 2 * M_ROW_H + M_ROW_GAP + 40 + 28  # t/b margins as desktop
-    fig_m = make_subplots(rows=2, cols=1,
-                          subplot_titles=('Absolute pace',
-                                          'Residual vs 5K fitness'),
-                          vertical_spacing=M_ROW_GAP / (mob_h - 40 - 28))
-    assert_reshape_compatible(fig, fig_m)
-    mobile_rec = MobileLayout(patch=reshape_patch(fig_m, height_px=mob_h))
-
     # ---------- spikeline tooltip payload ----------
     # Per-day arrays the JS uses for the trend section, plus a sorted list
     # of sessions for nearest-run lookup. Both smooth and snap modes read
@@ -578,7 +541,8 @@ function buildTooltip(day, isSnap, pointHtml) {
   // point's day, in smooth mode it identifies the cursor's date.
   html += '<div class="tt-date">' + dateLabel(day) + '</div>';
 
-  // Section 1: trend info for the absolute-pace panel.
+  // Section 1: fitness + pace trend. Shown in both views — in the residual
+  // view it is the only place the absolute numbers stay readable.
   html += '<div class="tt-section">';
   html += '<div class="tt-row"><span>5K fitness</span><b>' + paceMSS(P.cs_pace[idx]) + '/mi</b></div>';
   html += '<div class="tt-row"><span>Trend pace</span><b>' + paceMSS(P.trend_pace[idx]) + '/mi</b></div>';
@@ -625,7 +589,7 @@ function buildTooltip(day, isSnap, pointHtml) {
       html += '<div class="tt-section-title">Nearest run [' + lbl + ']</div>';
     }
     // Both rows are distances FROM THIS RUN: to the fitness line (which is
-    // y=0 on the residual panel, so the run's own residual IS that distance)
+    // y=0 in the residual view, so the run's own residual IS that distance)
     // and to the trend line at the run's date. Reporting the trend line's own
     // value instead would just restate Trend pace − 5K fitness, two rows up.
     var toTrend = (run.resid != null && trResid != null)
@@ -659,7 +623,9 @@ function buildTooltip(day, isSnap, pointHtml) {
         overlay_html=(
             widgets.js_globals({'TREND_SIGMA_DAYS': TREND_SMOOTH_SIGMA_DAYS,
                                 'MARKER_OPACITY': MARKER_OPACITY,
-                                'COLOR_BY': colorby})
+                                'COLOR_BY': colorby,
+                                'AXIS_ABS': axis_abs,
+                                'AXIS_RESID': axis_resid})
             + '\n'
             + build_normalization_ui(
                 betas, intercept, r2_detrended, r2_raw, res.n_fit,
@@ -674,29 +640,18 @@ function buildTooltip(day, isSnap, pointHtml) {
         ),
         overlay_js_files=[cb.SCAFFOLD_JS, _RECOVERY_JS],
         axis_pad=axis_pad_rec,
-        mobile_layout=mobile_rec,
+        # No mobile_layout: a single panel fits a phone viewport as it is, so
+        # there is nothing to reshape and the page does not scroll.
         extra_head_css=(
             # Suppress Plotly's built-in hover label — recovery has
             # hoverlabel-configured traces that would otherwise double
             # up with the smart spikeline tooltip. NOT global in
             # base.css since world_map relies on native hover.
-            '.hovertext { display: none !important; }\n'
-            # Keep the sidebar clear of the legend on short viewports.
-            # The legend is parked at paper y=0.10 in the right margin, which
-            # the sidebar also overlays; its top lands at ~0.9*vh - 25px
-            # (plot area = vh - 60 title - 40/28 margins, legend ~48px tall).
-            # The panel starts at top:48, so capping its height at
-            # 0.9*vh - 85 leaves a ~12px gap at every height and lets the
-            # shared .rp-sidebar overflow-y take over below ~800px. The
-            # global .rp-sidebar max-height is a flat calc(100vh - 100px),
-            # which is too generous here now that the panel is taller.
-            '#norm-filter { max-height: calc(90vh - 85px); }\n'
-            # Mobile: the panel's desktop slot (inline top:48) collides with
-            # the subtitle line, which runs the full width on a phone.
-            # html.rp-mobile is the single mobile signal (see
-            # _scaffold/mobile.js) — never a live viewport query.
-            'html.rp-mobile #norm-filter { top: 64px !important; }'
+            '.hovertext { display: none !important; }'
         ),
+        # The #norm-filter rules (legend clearance, mobile slot, the hidden
+        # Era trend row) live in the sibling stylesheet.
+        extra_head_css_files=[_RECOVERY_CSS],
     )
     print(f'\nWrote {out_path}')
 
@@ -749,17 +704,29 @@ def build_normalization_ui(betas, intercept, r2_detrended, r2_raw, n_fit,
                             qualifying_routes, route_col_map,
                             route_counts, global_mean_residual,
                             available_norm=None, colorby_ui=''):
-    """Right-sidebar UI. 4 normalization toggles + 3 visibility toggles.
+    """Right-sidebar UI: Normalize, Baseline and Hide groups.
 
-    Normalization order MUST match customdata channel order:
-    0=temp, 1=route, 2=recent_effort, 3=time_of_day, 4=era
+    Two kinds of subtraction, kept in separate groups (Max, 2026-12-17):
 
-    Era applies ONLY to residual panel (not absolute pace). Other
-    normalization factors apply to both panels. The visibility section
-    has three independent toggles (Hide bad conditions, Hide non-solo,
-    Hide outliers) each with its own count and a shared All/None group.
-    Hidden points have y set to null on the trace so hover events don't
-    fire on them; the rolling-mean trend line ignores hidden points.
+    * **Normalize** — the per-run factors, intrinsic properties of an
+      individual run (weather, route, recent effort, time of day). Its
+      All/None buttons act on these rows only (``data-mode="norm"``).
+    * **Baseline** — what pace is measured against (``data-mode="baseline"``,
+      no All/None). "5K fitness" is the view switch: unchecked (default) plots
+      absolute pace, checked plots the residual from 5K fitness. It has no
+      customdata channel; the JS reads it by its ``data-factor="fitness"``
+      key. "Era trend" applies ONLY to the residual view, so
+      make_recovery_plots.css hides its row while 5K fitness is unchecked;
+      being the group's last row, it comes and goes without moving anything
+      above it. The row keeps its checked state while hidden.
+
+    (Row order is free: the JS maps keys to customdata channels by name
+    through FACTOR_ORDER, not by position in these lists.)
+
+    The Hide group has three independent toggles (Hide bad conditions, Hide
+    partner runs, Hide outliers) each with its own count and a shared
+    All/None. Hidden points have y set to null on the trace so hover events
+    don't fire on them; the rolling-mean trend line ignores hidden points.
     """
 
     # Only show factors/filters that have data — a checkbox that can't change
@@ -767,7 +734,6 @@ def build_normalization_ui(betas, intercept, r2_detrended, r2_raw, n_fit,
     # is omitted rather than shown dead.
     av = available_norm or {}
     factors_norm = [(k, label) for (k, label) in (
-        ('era',           'Era trend'),
         ('temp',          'Temperature'),
         ('elevation',     'Elevation (net)'),
         ('terrain',       'Terrain'),
@@ -779,6 +745,14 @@ def build_normalization_ui(betas, intercept, r2_detrended, r2_raw, n_fit,
         factors_norm, data_attr='factor', checked=False
     ).replace('data-factor=', 'data-mode="norm" data-factor=')
 
+    # Baseline: the view switch is always there; era only when it has data.
+    baseline_items = [('fitness', '5K fitness')]
+    if av.get('era', True):
+        baseline_items.append(('era', 'Era trend'))   # last: hidden in absolute view
+    baseline_rows = widgets.checkbox_rows(
+        baseline_items, data_attr='factor', checked=False
+    ).replace('data-factor=', 'data-mode="baseline" data-factor=')
+
     filter_items = [(k, label, f'({c})') for (k, label, c) in (
         ('hide_bad_cond', 'Hide bad conditions', n_bad_cond),
         ('hide_partner',  'Hide partner runs',   n_partner_runs),
@@ -788,12 +762,9 @@ def build_normalization_ui(betas, intercept, r2_detrended, r2_raw, n_fit,
         filter_items, data_attr='factor', checked=False
     ).replace('data-factor=', 'data-mode="filter" data-factor=')
 
-    # Coefficient details, only for factors that are actually shown.
+    # Coefficient details, only for factors that are actually shown, in the
+    # same order as the checkboxes (per-run factors, then the baseline rows).
     detail_rows = []
-    if av.get('era', True):
-        detail_rows.append(widgets.detail_row(
-            'Era trend',
-            f': flattens year-over-year changes, on residual panel only'))
     if av.get('temp', True):
         detail_rows.append(widgets.detail_row(
             'Temperature',
@@ -843,6 +814,13 @@ def build_normalization_ui(betas, intercept, r2_detrended, r2_raw, n_fit,
             'Time of day',
             f': β = {betas["tod_is_pm"]:+.2f} s/mi for afternoon/late '
             '(vs early/morning)'))
+    detail_rows.append(widgets.detail_row(
+        '5K fitness',
+        ': subtracts 5K fitness pace, leaving each run\'s residual'))
+    if av.get('era', True):
+        detail_rows.append(widgets.detail_row(
+            'Era trend',
+            ': flattens year-over-year changes; applies with 5K fitness on'))
 
     details_body = (
         ''.join(detail_rows)
@@ -858,10 +836,12 @@ def build_normalization_ui(betas, intercept, r2_detrended, r2_raw, n_fit,
             widgets.subtitle("Subtract each factor's modeled contribution."),
             widgets.button_row([('nf-norm-all', 'All'), ('nf-norm-none', 'None')]),
             norm_rows,
+            widgets.divider(),
         ]
+    # Baseline is unconditional: the view switch always exists.
+    parts += [widgets.title('Baseline'), baseline_rows]
     if filter_items:
-        if parts:
-            parts.append(widgets.divider())
+        parts.append(widgets.divider())
         parts += [
             widgets.title('Hide from chart'),
             widgets.button_row([('nf-hide-all', 'All'), ('nf-hide-none', 'None')]),

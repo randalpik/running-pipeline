@@ -1,13 +1,23 @@
 // Normalization sidebar for the recovery plot.
 //
-// Toggles normalization factors (temp, elevation, terrain, altitude,
-// recent_effort, time_of_day, era) and 3 visibility filters (bad conditions,
-// non-solo, outliers). On each change, walks every recovery point's
-// customdata, subtracts the selected factor contributions, and
-// restyles both the pace panel and the residual panel. Trend lines
-// are recomputed via a Gaussian rolling smoother to mirror the
-// Python-side trend exactly (σ provided via window.__PLOT_TREND_SIGMA_DAYS),
-// and the cursor tooltip's payload is re-synced to match (see syncTooltip).
+// One panel, two views. The sidebar's Baseline group holds the view switch,
+// "5K fitness" (data-factor="fitness"): unchecked plots absolute pace against
+// the 5K-fitness curve, checked plots the residual against a flat zero. Its
+// other row is Era trend. The Normalize group above it toggles the six
+// per-run factors (temp, elevation, terrain, altitude, recent_effort,
+// time_of_day), and the Hide group 3 visibility filters (bad conditions,
+// partner runs, outliers).
+//
+// On each change, update() walks every recovery point's customdata, subtracts
+// the selected factor contributions from BOTH the pace and the residual, and
+// restyles the marker trace with whichever the view shows. Both trends are
+// recomputed via a Gaussian rolling smoother that mirrors the Python-side
+// trend exactly (σ provided via window.__PLOT_TREND_SIGMA_DAYS): one is
+// drawn, both feed the cursor tooltip's payload (see syncTooltip).
+//
+// Era trend only exists in the residual view. Its row is hidden by
+// make_recovery_plots.css while 5K fitness is unchecked, and here it
+// counts as off in that view whatever its (retained) checked state.
 //
 // Hidden points get y=null + opacity=0 so hover hit-testing skips them
 // AND the rolling-mean trend ignores them.
@@ -34,15 +44,56 @@
   function getPlot() { return document.querySelector('.plotly-graph-div'); }
 
   function findTraces(plot) {
-    var idx = { pace: -1, residual: -1, trendPace: -1, trendResid: -1 };
+    var idx = { points: -1, trend: -1, reference: -1 };
     plot.data.forEach(function (t, i) {
       if (!t.meta) return;
-      if (t.meta.role === 'pace') idx.pace = i;
-      else if (t.meta.role === 'residual') idx.residual = i;
-      else if (t.meta.role === 'trend_pace') idx.trendPace = i;
-      else if (t.meta.role === 'trend_resid') idx.trendResid = i;
+      if (t.meta.role === 'points') idx.points = i;
+      else if (t.meta.role === 'trend') idx.trend = i;
+      else if (t.meta.role === 'reference') idx.reference = i;
     });
     return idx;
+  }
+
+  // The view the chart is currently DRAWN in (false = absolute pace, which is
+  // what Python paints). update() compares it with the checkbox to decide
+  // whether the reference line and the y axis need swapping too.
+  var shownResidual = false;
+
+  // Swap the gold reference line and the y axis to the given view. The axis
+  // configs come from Python (AXIS_ABS / AXIS_RESID): the two views are in
+  // different units, so the y range always resets to the view's home range.
+  // The x range is not touched, so an x zoom survives the switch.
+  function applyView(plot, idx, residual) {
+    if (idx.reference >= 0) {
+      var csY = plot.data[idx.reference].meta.cs_y;
+      var refY = csY;
+      if (residual) {
+        refY = new Array(csY.length);
+        for (var i = 0; i < csY.length; i++) refY[i] = 0;
+      }
+      Plotly.restyle(plot, { y: [refY] }, [idx.reference]);
+    }
+    var ax = residual ? window.__PLOT_AXIS_RESID : window.__PLOT_AXIS_ABS;
+    var done = Plotly.relayout(plot, {
+      'yaxis.range': ax.range.slice(),
+      'yaxis.tickvals': ax.tickvals,
+      'yaxis.ticktext': ax.ticktext,
+      'yaxis.title.text': ax.title,
+    });
+    // Plotly's double-click zoom reset restores the range it saved at first
+    // paint (_rangeInitial0/1), and relayout does not re-save it — so without
+    // this a double-click in the residual view would restore the pace range
+    // onto a sec/mi axis. There is no public setter and plotly_doubleclick
+    // cannot cancel the reset (checked against plotly.js v3.5.0); guarded by
+    // tests/tooltip/recovery_view.spec.ts.
+    function saveHome() {
+      var ya = plot._fullLayout && plot._fullLayout.yaxis;
+      if (!ya) return;
+      ya._rangeInitial0 = ax.range[0];
+      ya._rangeInitial1 = ax.range[1];
+    }
+    if (done && done.then) done.then(saveHome); else saveHome();
+    shownResidual = residual;
   }
 
   function rollingTrend(dateMs, ys, mask) {
@@ -78,22 +129,24 @@
     var plot = getPlot();
     if (!plot || !plot.data || !window.Plotly) { setTimeout(update, 100); return; }
     var idx = findTraces(plot);
-    if (idx.pace < 0 || idx.residual < 0) return;
+    if (idx.points < 0) return;
 
+    // Keyed by data-factor: the normalization factors, the three hide_*
+    // filters, and 'fitness' (the view switch).
     var checked = {};
-    document.querySelectorAll('#norm-filter input[type=checkbox]').forEach(function (cb) {
+    document.querySelectorAll('#norm-filter input[data-factor]').forEach(function (cb) {
       checked[cb.dataset.factor] = cb.checked;
     });
+    var residual = !!checked['fitness'];
 
-    var paceTrace = plot.data[idx.pace];
-    var residTrace = plot.data[idx.residual];
-    var rawPace = paceTrace.meta.raw_y;
-    var rawResid = residTrace.meta.raw_y;
-    var dateMs = residTrace.meta.date_ms;
-    var isBadCond = residTrace.meta.is_bad_cond;
-    var isPartner = residTrace.meta.is_partner_run;
-    var isOutlier = residTrace.meta.is_outlier;
-    var custom = paceTrace.customdata;
+    var points = plot.data[idx.points];
+    var rawPace = points.meta.raw_pace;
+    var rawResid = points.meta.raw_resid;
+    var dateMs = points.meta.date_ms;
+    var isBadCond = points.meta.is_bad_cond;
+    var isPartner = points.meta.is_partner_run;
+    var isOutlier = points.meta.is_outlier;
+    var custom = points.customdata;
 
     var hideBadCond = !!checked['hide_bad_cond'];
     var hidePartner = !!checked['hide_partner'];
@@ -121,7 +174,10 @@
       for (var j = 0; j < FACTOR_ORDER.length; j++) {
         if (!checked[FACTOR_ORDER[j]]) continue;
         if (j === ERA_INDEX) {
-          adjResid += c[j];
+          // Residual-only, and only in the residual view: in the absolute
+          // view the row is hidden and must do nothing, the tooltip's
+          // residual rows included.
+          if (residual) adjResid += c[j];
         } else {
           adjPace += c[j];
           adjResid += c[j];
@@ -139,21 +195,25 @@
     }
 
     Plotly.restyle(plot,
-                   { y: [newPace, newResid],
-                     'marker.opacity': [newOpacity, newOpacity] },
-                   [idx.pace, idx.residual]);
+                   { y: [residual ? newResid : newPace],
+                     'marker.opacity': [newOpacity] },
+                   [idx.points]);
 
-    if (idx.trendPace >= 0 && idx.trendResid >= 0) {
-      var tp = rollingTrend(dateMs, newPace, visibleMask);
-      var tr = rollingTrend(dateMs, newResid, visibleMask);
-      Plotly.restyle(plot, { x: [tp.x, tr.x], y: [tp.y, tr.y] },
-                     [idx.trendPace, idx.trendResid]);
-      syncTooltip(tp, tr, newResid, dateMs);
+    // Both trends every time: one is drawn, both feed the tooltip (its
+    // "Trend pace" and residual rows read the same in either view).
+    var tp = rollingTrend(dateMs, newPace, visibleMask);
+    var tr = rollingTrend(dateMs, newResid, visibleMask);
+    if (idx.trend >= 0) {
+      var shown = residual ? tr : tp;
+      Plotly.restyle(plot, { x: [shown.x], y: [shown.y] }, [idx.trend]);
     }
+    syncTooltip(tp, tr, newResid, dateMs);
+
+    if (residual !== shownResidual) applyView(plot, idx, residual);
   }
 
   // The cursor tooltip reads its rows from window.__TT_DATA, which Python bakes
-  // once at first paint. Everything above moves the points and both trend lines,
+  // once at first paint. Everything above moves the points and both trends,
   // so the payload has to move with them — otherwise the tooltip keeps reporting
   // the un-normalized, all-points numbers against a normalized chart (measured
   // drift with every factor on: median 7.5, max 66 sec/mi on the trend rows and
@@ -199,11 +259,14 @@
     update();
   }
 
-  // Initial paint shows the no-normalization-applied scatter and trend
-  // exactly as Python wrote them — no JS recompute needed. update() only
-  // fires from now on when the user toggles a checkbox or button.
+  // Initial paint shows the no-normalization-applied absolute-pace scatter
+  // and trend exactly as Python wrote them — no JS recompute needed. update()
+  // only fires from now on when the user toggles a checkbox or button.
+  // setGroup('norm', …) reaches the six per-run factors only. The Baseline
+  // rows are data-mode="baseline" and have no All/None: they choose what
+  // pace is measured against, so All/None never change the view.
 
-  document.querySelectorAll('#norm-filter input[type=checkbox]').forEach(function (cb) {
+  document.querySelectorAll('#norm-filter input[data-factor]').forEach(function (cb) {
     cb.addEventListener('change', update);
   });
   // null-safe: a data-aware profile may omit the norm or filter section

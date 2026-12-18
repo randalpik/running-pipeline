@@ -11,10 +11,11 @@
 //      (dragmode is never disabled), and a tap on a legend item toggles
 //      its trace (tap_hover never preventDefaults, so the emulated click
 //      reaches Plotly). Scrolling hides the fixed-position tooltip.
-//   3. Reshaped pages (race_pace_by_distance transposed grid, recovery 2x1,
-//      misc-trends taller stack) enter scroll mode with the figure at
-//      --rp-plot-h, and traces keep their desktop axis assignments (only
-//      domains move); margins/legends stay at their desktop spots.
+//   3. Reshaped pages (race_pace_by_distance transposed grid, misc-trends
+//      taller stack) enter scroll mode with the figure at --rp-plot-h, and
+//      traces keep their desktop axis assignments (only domains move);
+//      margins/legends stay at their desktop spots. Recovery is a single
+//      panel: no reshape, no scroll mode, sidebar in its fixed right rail.
 
 import { test, expect, Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
@@ -344,11 +345,15 @@ test.describe('sidebar touch scrolling', () => {
   }
 });
 
-test.describe('recovery mobile reshape', () => {
+test.describe('recovery mobile layout', () => {
   const FILE = page_('recovery_pace.html');
   test.skip(!fs.existsSync(FILE), 'recovery_pace.html not built');
 
-  test('panels stack; norm-filter keeps its fixed right-rail spot', async ({ page }) => {
+  // One panel since Dec 2026 (the pace/residual pair became two views of one
+  // plot), so there is nothing to stack: the figure fits the viewport and the
+  // page must NOT enter scroll mode.
+  test('single panel fits the viewport; norm-filter keeps its fixed right-rail spot',
+      async ({ page }) => {
     await ready(page, FILE);
     const r = await page.evaluate(() => {
       const gd = document.querySelector('.plotly-graph-div') as any;
@@ -356,14 +361,16 @@ test.describe('recovery mobile reshape', () => {
       const b = nf.getBoundingClientRect();
       return {
         scroll: document.body.classList.contains('rp-scroll'),
-        stacked: gd.layout.yaxis.domain[0] > gd.layout.yaxis2.domain[1],
+        onePanel: gd._fullLayout._subplots.cartesian.length === 1,
+        fits: gd.getBoundingClientRect().bottom <= window.innerHeight + 1,
         nfPosition: getComputedStyle(nf).position,
         nfRight: b.right >= window.innerWidth - 20,
         nfTop: b.top,
       };
     });
-    expect(r.scroll).toBe(true);
-    expect(r.stacked).toBe(true);
+    expect(r.scroll).toBe(false);
+    expect(r.onePanel).toBe(true);
+    expect(r.fits).toBe(true);
     expect(r.nfPosition).toBe('fixed');   // right rail, same as desktop
     expect(r.nfRight).toBe(true);
     expect(r.nfTop).toBe(64);   // dropped below the subtitle line on mobile

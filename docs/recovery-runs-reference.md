@@ -14,13 +14,17 @@ it's also the densest — ~250 points per training year vs. a handful of
 races. Done right, normalized recovery pace is a high-resolution view of
 day-to-day state that races can't provide.
 
-The output is an interactive 2-panel HTML chart with checkbox-driven
-normalization toggles. Left panel shows absolute pace vs the CS gold
-curve; right panel shows residual (pace − CS) vs flat zero.
+The output is an interactive single-panel HTML chart with checkbox-driven
+normalization toggles. It has two views, switched by the **5K fitness**
+checkbox in the sidebar's Baseline group: unchecked (the default) shows absolute
+pace vs the CS gold curve; checked shows residual (pace − CS) vs flat zero.
+(Until Dec 2026 these were two side-by-side panels — see "One panel, two
+views" below.)
 
 ## Files
 
-- `make_recovery_plots.py` — single script. Reads `daily.csv`, `races.csv`,
+- `make_recovery_plots.py` (+ sibling `.js` for the sidebar handlers and
+  `.css` for the `#norm-filter` rules) — single script. Reads `daily.csv`, `races.csv`,
   `bayes_cs_summary_{tag}.csv`. Writes `recovery_pace.html`. Default
   invocation: `python make_recovery_plots.py --tag v11`. Runtime: seconds.
   The model itself (the physical route channels + the fitted confounds) lives
@@ -41,11 +45,17 @@ Era trend is a centered ±182-day rolling mean of recovery residual,
 computed against the non-pruned data pool. It's the model's longitudinal
 component — what was your typical residual back then?
 
-The era-trend toggle applies **only to the residual panel**. The absolute
-pace panel always shows actual recorded pace minus only the cross-sectional
+The era-trend toggle applies **only to the residual view**. The absolute
+pace view always shows actual recorded pace minus only the cross-sectional
 factor adjustments. This keeps the CS gold curve as a stable reference and
 lets the user ask "how does my pace compare to CS over time, controlling
 for known confounds?" without the chart's baseline shifting.
+
+In the sidebar that makes Era trend dependent on 5K fitness: the two share
+the Baseline group, Era trend is its **last** row, and it is hidden while 5K
+fitness is unchecked. Hidden means inert — the points, the trend and the
+tooltip's residual rows all ignore it — but the box keeps its checked state,
+so the setting comes back with the residual view. See "One panel, two views".
 
 When toggled on, the residual subtracts `(era_trend − global_mean_residual)`
 rather than `era_trend` itself. This centers points around the global mean
@@ -600,9 +610,9 @@ count. A shared All/None pair flips just the visibility toggles
 Implementation detail: hidden points get y=null on the trace
 (not just opacity=0), which suppresses **both** rendering and Plotly's
 hover hit-testing. Pure opacity=0 leaves the points hoverable
-underneath. Stored per-point in residual trace `meta`; JS `update()`
+underneath. Stored per-point in the marker trace's `meta`; JS `update()`
 computes `visibleMask` from the OR of (toggle ∧ flag) across the three
-classes, passes it into `rollingTrend()`.
+classes, passes it into `rollingTrend()`. The filters apply in both views.
 
 Because flags overlap, the three counts shown next to each checkbox can
 sum to more than the unique pruned total. The stats line reads
@@ -645,20 +655,73 @@ Per-run HTML (used by both modes) is built once at fig construction by `build_ho
 
 The scaffold itself owns the date header, the CS-pace / Trend-pace section, and the CS-residual / Trend-residual rows — those come from the `payload` dict (`cs_pace`, `trend_pace`, `trend_resid`, `sessions`, `first_day`, `nearest_window_days`) serialized into `window.__TT_DATA`. `build_hover()`'s output is the run-specific tail appended after that.
 
+The tooltip shows the same four rows in **both views** (as the Training tab's does): the JS recomputes the pace trend and the residual trend on every toggle whichever one is drawn, and `syncTooltip` writes both back into the payload. So the absolute numbers stay readable in the residual view and vice versa. "Fitness residual" is the run's distance from the gold line *as drawn*: with Era trend checked it includes the era adjustment in the residual view and not in the absolute view, where era is inert.
+
+### One panel, two views (Dec 2026)
+
+The pace and residual panels were consolidated into one plot on 2026-12-17.
+The figure has three traces, resolved in JS by `meta.role`: `reference` (the
+gold line), `trend`, and `points` (the markers, whose `meta` carries the
+un-normalized y of **both** views as `raw_pace` / `raw_resid`, plus dates and
+the three exclusion flags).
+
+- **5K fitness** (`data-factor="fitness"`) is the view switch. It is a
+  subtraction like the factors — it subtracts 5K fitness — so it lives in the
+  sidebar as a checkbox and not as a separate top-of-box control like
+  Training's "Normalize to fitness baseline" pill. It has no customdata
+  channel.
+- **Two groups, by category (Max, 2026-12-17).** *Normalize* holds the six
+  per-run factors, which are intrinsic properties of an individual run.
+  *Baseline*, below it, holds 5K fitness and Era trend, which choose what pace
+  is measured against. The rows are `data-mode="norm"` and
+  `data-mode="baseline"` respectively.
+- **Default is unchecked** (absolute pace). Python paints that view, so first
+  paint needs no JS.
+- On a flip the JS swaps the marker y, the drawn trend, the gold line's y
+  (`meta.cs_y` ↔ zeros) and the y axis (`AXIS_ABS` / `AXIS_RESID`, shipped via
+  `js_globals`, same shape as Training's `AXIS_RAW` / `AXIS_NORM`). The two
+  views are in different units, so the y range always resets to the view's
+  home range; the x range is untouched, so an x zoom survives.
+- **All / None belong to the Normalize group only.** They never touch the
+  Baseline rows, so neither button changes the view or the era setting.
+  Baseline has no All / None of its own.
+- **Era trend's row is hidden by CSS alone** (`make_recovery_plots.css`, a
+  `:has()` rule keyed off the 5K fitness box), so it is right at first
+  paint and collapses rather than leaving a gap. It is the last Baseline row,
+  so only the Hide section below moves (up one row in the absolute view).
+- **Double-click zoom reset.** Plotly restores the range it saved at first
+  paint (`_rangeInitial0/1`), `relayout` does not re-save it, and
+  `plotly_doubleclick` cannot cancel the reset (checked against plotly.js
+  v3.5.0). `applyView` therefore moves that saved range on every flip — a
+  private field, guarded by `tests/tooltip/recovery_view.spec.ts`. Without it
+  a double-click in the residual view restores the pace range onto a sec/mi
+  axis. (Training's toggle has exactly that bug as of this date.)
+- **Mobile.** The old 2×1 stacked reshape and its scroll mode are gone: one
+  panel fits the viewport as it is, so the plot passes no `mobile_layout`.
+
 ### Sidebar layout
 
-- Fixed top-right: `right: 12px; top: 48px; width: 240px`
-- `top: 48px` clears Plotly's modebar
-- 5 normalization checkboxes with their own All/None
-- Divider, then 3 visibility checkboxes with their own All/None
-- Collapsed coefficient details below; expandable `<details>`
+Top to bottom inside `#norm-filter`:
+
+- Fixed top-right: `right: 12px; top: 48px; width: 284px` (`top: 64px` on
+  mobile). `top: 48px` clears Plotly's modebar.
+- Colour-by gradient strip + dropdown, then a divider.
+- **Normalize**: All/None, then the per-run factors a profile has data for
+  (Temperature, Elevation (net), Terrain, Altitude, Recent effort, Time of
+  day).
+- Divider, then **Baseline**: 5K fitness, and Era trend (residual view only).
+- Divider, then the visibility checkboxes with their own All/None.
+- Collapsed coefficient details below, in the same order as the checkboxes;
+  expandable `<details>`.
 - Stats line at bottom: `n=X in fit; Y excluded (classes overlap)`,
-  R² values, trend type
-- Colorbar moved to `y=0.45 yanchor='top', len=0.30` (lower portion of
-  right margin, below toolbar's expanded footprint)
-- Legend (CS pace + Trend) at `y=0.10 yanchor='top'`, just below the
-  colorbar. Layout stays consistent whether coefficient details are
-  expanded or collapsed.
+  R² values, trend type.
+- Legend (5K fitness + Trend) at paper `y=0.10 yanchor='top'` in the same
+  right margin. The box is capped at `max-height: calc(90vh - 85px)` so it
+  stays above the legend and scrolls internally once its content no longer
+  fits. Measured on Max's profile, 2026-12-17: the content is 621 px in the
+  absolute view and 645 px in the residual view (the Era trend row), so it
+  starts to scroll below a viewport height of about 785 px and 811 px
+  respectively.
 
 ## Pipeline
 
